@@ -26,6 +26,14 @@ ruff = "*"
 ty = "*"
 pixi-pycharm = "*"
 pre-commit = ">=4"
+formulaic = "*"
+numpy = "*"
+pandas = "*"
+pyarrow-core = "*"
+
+[feature.dev.tasks]
+develop-benchmark = "maturin develop --release --uv --locked"
+benchmark = { cmd = "python python/benchmarks/benchmark.py", depends-on = ["develop-benchmark"] }
 
 [environments]
 default = { features = ["dev"] }
