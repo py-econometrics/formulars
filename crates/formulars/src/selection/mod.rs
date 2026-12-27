@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use polars::prelude::PlSmallStr;
 use serde::{Deserialize, Serialize};
 
-use crate::formula::{ColumnMetadata, ComponentKey, Factor, FixedEffect, Term};
+use crate::formula::{ColumnMetadata, ComponentKey, Factor, FittedTerm, FixedEffect, Term};
 use crate::selection::rank::{Absorbed, Function, greedy_basis};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,14 +17,19 @@ pub enum ColumnSelection {
 }
 
 impl ColumnSelection {
-    pub(crate) fn select<'a>(
+    pub(crate) fn select(
         &self,
-        columns: impl Iterator<Item = (&'a Term, &'a ColumnMetadata)>,
+        terms: Vec<FittedTerm>,
         fixed_effects: &[FixedEffect],
-    ) -> BTreeSet<PlSmallStr> {
+    ) -> Vec<FittedTerm> {
         match self {
-            Self::All => columns.map(|(_, metadata)| metadata.name.clone()).collect(),
-            Self::FullRank => full_rank(columns, fixed_effects),
+            Self::All => terms,
+            Self::FullRank => {
+                let columns = terms.iter().flat_map(FittedTerm::columns);
+                let kept = full_rank(columns, fixed_effects);
+                let terms = terms.into_iter();
+                terms.map(|term| term.select_columns(&kept)).collect()
+            }
         }
     }
 }

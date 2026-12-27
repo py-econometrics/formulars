@@ -1012,20 +1012,11 @@ impl Formula {
                     .iter()
                     .map(|term| term.fitted(factors))
                     .collect::<Vec<_>>();
-                let columns = terms.iter().flat_map(FittedTerm::columns);
-                let kept = match role {
-                    Role::Independent => selection.select(columns, &fixed_effects),
-                    Role::Dependent | Role::FixedEffect => selection.select(columns, &[]),
+                let terms = match role {
+                    Role::Independent => selection.select(terms, &fixed_effects),
+                    Role::Dependent | Role::FixedEffect => selection.select(terms, &[]),
                 };
-                let terms = terms
-                    .into_iter()
-                    .map(|term| term.select_columns(&kept))
-                    .collect::<Vec<_>>();
-                build_columns(factors, &terms)?;
-                let built = terms
-                    .into_iter()
-                    .map(|term| BuiltTerm::new(term, factors, data.height()))
-                    .collect();
+                let built = build_terms(factors, terms, data.height())?;
                 let children = expression
                     .children
                     .iter()
@@ -1325,7 +1316,7 @@ pub(crate) struct FittedTerm {
 }
 
 impl FittedTerm {
-    fn select_columns(mut self, kept: &BTreeSet<PlSmallStr>) -> Self {
+    pub(crate) fn select_columns(mut self, kept: &BTreeSet<PlSmallStr>) -> Self {
         self.columns.retain(|column| kept.contains(&column.name));
         self
     }
@@ -1342,7 +1333,7 @@ impl FittedTerm {
             .collect()
     }
 
-    fn columns(&self) -> impl Iterator<Item = (&Term, &ColumnMetadata)> {
+    pub(crate) fn columns(&self) -> impl Iterator<Item = (&Term, &ColumnMetadata)> {
         self.columns.iter().map(|column| (&self.term, column))
     }
 }
@@ -1462,13 +1453,8 @@ impl FittedExpression {
         factors: &mut [FittedFactor],
         data: &DataFrame,
     ) -> Result<Self, ModelError> {
-        build_columns(factors, self.terms.iter().map(|term| &term.fitted))?;
-        let terms = self
-            .terms
-            .iter()
-            .map(|term| BuiltTerm::new(term.fitted.clone(), factors, data.height()))
-            .collect();
-
+        let fitted = self.terms.iter().map(|term| term.fitted.clone());
+        let terms = build_terms(factors, fitted.collect(), data.height())?;
         let children = self
             .children
             .iter()
@@ -1662,17 +1648,20 @@ fn build_factor(
     fitted.build(earlier, &columns)
 }
 
-fn build_columns<'a>(
+fn build_terms(
     factors: &mut [FittedFactor],
-    fitted_terms: impl IntoIterator<Item = &'a FittedTerm>,
-) -> Result<(), ModelError> {
-    for fitted_term in fitted_terms {
-        if let Some(source) = fitted_term.term.source() {
-            let positions = fitted_term.positions(lookup_factor(factors, source));
+    terms: Vec<FittedTerm>,
+    height: usize,
+) -> Result<Vec<BuiltTerm>, ModelError> {
+    for term in &terms {
+        if let Some(source) = term.term.source() {
+            let positions = term.positions(lookup_factor(factors, source));
             build_factor(factors, source, &positions)?;
         }
     }
-    Ok(())
+    let built = terms.into_iter();
+    let built = built.map(|term| BuiltTerm::new(term, factors, height));
+    Ok(built.collect())
 }
 
 fn call_result<T>(factor: &Factor, result: Result<T, impl Display>) -> Result<T, ModelError> {
