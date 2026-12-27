@@ -744,7 +744,7 @@ impl Term {
         transformed: &mut [FittedFactor],
         data: &DataFrame,
         kept: &BTreeSet<PlSmallStr>,
-    ) -> Result<FittedTerm, ModelError> {
+    ) -> Result<BuiltTerm, ModelError> {
         let columns = match self.source() {
             Some(source) => {
                 let candidates = &lookup_factor(transformed, source).metadata;
@@ -786,7 +786,7 @@ impl Term {
                 interaction: Arc::clone(&fitted(interaction).factor),
             },
         };
-        Ok(FittedTerm {
+        Ok(BuiltTerm {
             term: Self { kind },
             columns,
         })
@@ -1344,12 +1344,12 @@ impl FittedFactor {
 }
 
 #[derive(Clone, Debug)]
-pub struct FittedTerm {
+pub struct BuiltTerm {
     term: Term,
     columns: Vec<(Column, ColumnMetadata)>,
 }
 
-impl FittedTerm {
+impl BuiltTerm {
     pub fn factors(&self) -> &[Arc<Factor>] {
         self.term.factors()
     }
@@ -1391,13 +1391,13 @@ impl FittedTerm {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FittedExpression {
-    terms: Vec<FittedTerm>,
+    terms: Vec<BuiltTerm>,
     frame: DataFrame,
     children: FittedFormulas,
 }
 
 impl FittedExpression {
-    fn new(height: usize, terms: Vec<FittedTerm>, children: FittedFormulas) -> PolarsResult<Self> {
+    fn new(height: usize, terms: Vec<BuiltTerm>, children: FittedFormulas) -> PolarsResult<Self> {
         let columns = terms
             .iter()
             .flat_map(|term| term.columns.iter().map(|(column, _)| column.clone()))
@@ -1412,10 +1412,10 @@ impl FittedExpression {
     }
 
     pub(crate) fn columns(&self) -> impl Iterator<Item = FormulaColumn<'_>> {
-        self.terms.iter().flat_map(FittedTerm::columns)
+        self.terms.iter().flat_map(BuiltTerm::columns)
     }
 
-    pub(crate) fn terms(&self) -> &[FittedTerm] {
+    pub(crate) fn terms(&self) -> &[BuiltTerm] {
         &self.terms
     }
 
