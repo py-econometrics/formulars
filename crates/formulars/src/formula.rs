@@ -1054,6 +1054,101 @@ impl Formula {
         Ok(FittedFormula::new(self.clone(), expressions, *selection))
     }
 
+    /// X'X of the independent columns, which must be indicators, without building them, and X'y as
+    /// the last column if there is a response
+    pub fn crossprod(
+        &self,
+        data: &DataFrame,
+        selection: ColumnSelection,
+    ) -> Result<DataFrame, ModelError> {
+        self.validate()?;
+        let formula = self.lower(data)?;
+        formula.reject_duplicate_terms()?;
+        let factors = evaluate_terms(&formula.all_terms(), data, Mode::Fit)?;
+
+        let intercept = ColumnMetadata::intercept();
+        let terms = formula.terms(Role::Independent).iter();
+        let terms = terms
+            .map(|term| match term.source() {
+                Some(source) => {
+                    let factor = lookup_factor(&factors, source);
+                    (term, factor.metadata.as_slice(), factor.output.codes())
+                }
+                None => (term, std::slice::from_ref(&intercept), None),
+            })
+            .collect::<Vec<_>>();
+        let columns = terms
+            .iter()
+            .flat_map(|&(term, metadata, _)| metadata.iter().map(move |column| (term, column)));
+        let fixed_effects = formula.fixed_effects().collect::<Vec<_>>();
+        let kept = selection.select(columns, &fixed_effects);
+
+        // Codes are null in the same rows for every term
+        let unsupported = || {
+            let message = "X'X is only supported for categorical terms and a numeric response";
+            ModelError::TransformCall(message.into())
+        };
+        let codes = terms.iter().find_map(|&(_, _, codes)| codes);
+        let codes = codes.ok_or_else(unsupported)?.codes();
+        let valid_rows = codes.len() - codes.null_count();
+
+        // For each term, the column that is 1 in each valid row, counted from 1, or 0 if the row's
+        // code has no kept column
+        let mut names = Vec::new();
+        let mut ones = Vec::new();
+        for (term, metadata, codes) in terms {
+            let mut columns = vec![0; codes.map_or(1, |codes| codes.count() as usize)];
+            for (column, metadata) in columns.iter_mut().zip(metadata) {
+                if kept.contains(&metadata.name) {
+                    names.push(metadata.name.clone());
+                    *column = names.len();
+                }
+            }
+            ones.push(match codes {
+                Some(codes) => {
+                    let codes = codes.codes().u32().map_err(TransformError::from)?;
+                    let codes = codes.iter().flatten();
+                    codes.map(|code| columns[code as usize]).collect()
+                }
+                None if term.is_intercept() => vec![columns[0]; valid_rows],
+                None => return Err(unsupported()),
+            });
+        }
+
+        let width = names.len() + 1;
+        let mut counts = vec![0.0; width * width];
+        for left in &ones {
+            for right in &ones {
+                for (row, column) in left.iter().zip(right) {
+                    counts[row * width + column] += 1.0;
+                }
+            }
+        }
+        let mut columns = names
+            .into_iter()
+            .zip(counts.chunks_exact(width).skip(1))
+            .map(|(name, counts)| Column::new(name, &counts[1..]))
+            .collect::<Vec<_>>();
+        for term in formula.terms(Role::Dependent) {
+            let source = term.source();
+            let response = source.map(|source| lookup_factor(&factors, source).output.columns());
+            let Some([Some(response)]) = response else {
+                return Err(unsupported());
+            };
+            let values = response.cast(&DataType::Float64);
+            let values = values.map_err(TransformError::from)?;
+            let values = values.f64().map_err(TransformError::from)?;
+            let mut sums = vec![0.0; width];
+            for ones in &ones {
+                for (row, value) in ones.iter().zip(values.iter().flatten()) {
+                    sums[*row] += value;
+                }
+            }
+            columns.push(Column::new(response.name().clone(), &sums[1..]));
+        }
+        Ok(DataFrame::new(width - 1, columns).map_err(TransformError::from)?)
+    }
+
     fn collect_terms<'a>(&'a self, output: &mut Vec<&'a Term>) {
         for expression in self.expressions.values() {
             output.extend(&expression.terms);

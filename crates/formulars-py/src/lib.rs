@@ -101,6 +101,14 @@ impl Formula {
             .find(|effect| effect.effect().render() == name)
             .ok_or_else(|| PyKeyError::new_err(name.to_owned()))
     }
+
+    fn crossprod(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<PyDataFrame> {
+        let formulas: formulars::Formulas = std::iter::once(self.inner.clone()).collect();
+        let data = read_columns(data, &formulas.input_names())?;
+        py.detach(|| self.inner.crossprod(&data, ColumnSelection::FullRank))
+            .map(PyDataFrame)
+            .map_err(value_error)
+    }
 }
 
 #[pyclass(frozen, module = "formulars")]
