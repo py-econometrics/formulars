@@ -745,7 +745,7 @@ impl Term {
         data: &DataFrame,
         kept: &BTreeSet<PlSmallStr>,
     ) -> Result<BuiltTerm, ModelError> {
-        let columns = match self.source() {
+        let columns: Vec<_> = match self.source() {
             Some(source) => {
                 let candidates = &lookup_factor(transformed, source).metadata;
                 let positions = (0..candidates.len())
@@ -786,9 +786,13 @@ impl Term {
                 interaction: Arc::clone(&fitted(interaction).factor),
             },
         };
+        let (data, columns) = columns.into_iter().unzip();
         Ok(BuiltTerm {
-            term: Self { kind },
-            columns,
+            fitted: FittedTerm {
+                term: Self { kind },
+                columns,
+            },
+            columns: data,
         })
     }
 }
@@ -1344,30 +1348,39 @@ impl FittedFactor {
 }
 
 #[derive(Clone, Debug)]
-pub struct BuiltTerm {
+pub(crate) struct FittedTerm {
     term: Term,
-    columns: Vec<(Column, ColumnMetadata)>,
+    columns: Vec<ColumnMetadata>,
+}
+
+#[derive(Clone, Debug)]
+pub struct BuiltTerm {
+    fitted: FittedTerm,
+    columns: Vec<Column>,
 }
 
 impl BuiltTerm {
     pub fn factors(&self) -> &[Arc<Factor>] {
-        self.term.factors()
+        self.fitted.term.factors()
     }
 
     pub fn term(&self) -> &Term {
-        &self.term
+        &self.fitted.term
     }
 
     pub fn columns(&self) -> impl Iterator<Item = FormulaColumn<'_>> {
-        self.columns.iter().map(|(data, metadata)| FormulaColumn {
-            data,
-            term: &self.term,
-            metadata,
-        })
+        self.columns
+            .iter()
+            .zip(&self.fitted.columns)
+            .map(|(data, metadata)| FormulaColumn {
+                data,
+                term: &self.fitted.term,
+                metadata,
+            })
     }
 
     pub fn as_fixed_effect(&self) -> Option<FittedFixedEffect> {
-        let grouped = self.term.as_factor()?.call()?;
+        let grouped = self.fitted.term.as_factor()?.call()?;
         let encoder = grouped.inputs().next()?.call()?;
         // Get specialized IntegerEncodingState instead of generic TransformState
         let Transform::F(integer) = encoder.transform else {
@@ -1375,13 +1388,12 @@ impl BuiltTerm {
         };
         let encoding = integer.state()?.clone();
 
-        let ((codes, _), loadings) = self.columns.split_first()?;
-        let loadings = loadings.iter().map(|(column, _)| column.clone()).collect();
-        let loadings = DataFrame::new(codes.len(), loadings)
-            .expect("the columns of a fitted term have the same height and unique names");
+        let (codes, loadings) = self.columns.split_first()?;
+        let loadings = DataFrame::new(codes.len(), loadings.to_vec())
+            .expect("the columns of a built term have the same height and unique names");
 
         Some(FittedFixedEffect {
-            term: self.term.clone(),
+            term: self.fitted.term.clone(),
             encoding,
             codes: codes.clone(),
             loadings,
@@ -1400,7 +1412,7 @@ impl FittedExpression {
     fn new(height: usize, terms: Vec<BuiltTerm>, children: FittedFormulas) -> PolarsResult<Self> {
         let columns = terms
             .iter()
-            .flat_map(|term| term.columns.iter().map(|(column, _)| column.clone()))
+            .flat_map(|term| term.columns.iter().cloned())
             .collect();
         let frame = DataFrame::new(height, columns)?;
 
@@ -1441,11 +1453,12 @@ impl FittedExpression {
             .iter()
             .map(|term| {
                 let kept = term
+                    .fitted
                     .columns
                     .iter()
-                    .map(|(_, column)| column.name.clone())
+                    .map(|column| column.name.clone())
                     .collect();
-                term.term.assemble(factors, data, &kept)
+                term.fitted.term.assemble(factors, data, &kept)
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
 
@@ -1463,7 +1476,7 @@ impl FittedExpression {
 
     pub(crate) fn select_terms(&self, query: &Expression) -> Result<Self, SelectionError> {
         for term in &query.terms {
-            if !self.terms.iter().any(|fitted| &fitted.term == term) {
+            if !self.terms.iter().any(|built| built.term() == term) {
                 return Err(SelectionError::MissingTerm(term.render()));
             }
         }
@@ -1471,7 +1484,7 @@ impl FittedExpression {
         let terms = self
             .terms
             .iter()
-            .filter(|term| query.terms.contains(&term.term))
+            .filter(|built| query.terms.contains(&built.term()))
             .cloned()
             .collect::<Vec<_>>();
 
