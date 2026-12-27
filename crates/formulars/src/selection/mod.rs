@@ -25,7 +25,7 @@ impl ColumnSelection {
         match self {
             Self::All => terms,
             Self::FullRank => {
-                let columns = terms.iter().flat_map(FittedTerm::columns);
+                let columns = terms.iter().flat_map(FittedTerm::selected_columns);
                 let kept = full_rank(columns, fixed_effects);
                 let terms = terms.into_iter();
                 terms.map(|term| term.select_columns(&kept)).collect()
