@@ -83,17 +83,25 @@ def test_loading_keys_are_tuples(data):
     assert keys == ["group", ("loading", 1)]
 
 
-def test_columns_expose_their_data_term_and_contributions(data):
+def test_columns_expose_their_name_term_and_contributions(data):
     model = formulars.parse("y ~ C(g):x - 1").fit(data)[0]
     (term,) = model.terms(role=Role.Independent)
     for columns in (term.columns, model.columns(role=Role.Independent)):
         assert len(columns) == 3
         column = columns[0]
-        assert_series_equal(column.data, polars.Series("C(g)[`a`]:x", [2.0, 0.0, 0.0]))
+        assert column.name == "C(g)[`a`]:x"
+        assert model.design()[column.name].to_list() == [2.0, 0.0, 0.0]
         assert [factor.column for factor in column.term] == [None, "x"]
         contributions = column.contributions
         assert [entry.factor.column for entry in contributions] == [None, "x"]
         assert [entry.key for entry in contributions] == ["a", None]
+
+
+def test_columns_have_the_names_and_order_of_the_design(data):
+    model = formulars.parse("y ~ x + C(g) | g[x]").fit(data)[0]
+    for role in (Role.Dependent, Role.Independent, Role.FixedEffect):
+        names = [column.name for column in model.columns(role)]
+        assert names == model.select(role).design().columns
 
 
 def test_columns_of_an_absent_role_raise_key_error(data):

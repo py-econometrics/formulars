@@ -151,9 +151,7 @@ mod tests {
 
     fn columns(model: &BuiltFormula, role: Role) -> Vec<String> {
         let columns = model.columns(role).unwrap();
-        columns
-            .map(|column| column.data().name().to_string())
-            .collect()
+        columns.map(|column| column.name().to_string()).collect()
     }
 
     fn full_rank(source: &str) -> Vec<String> {

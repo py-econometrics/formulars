@@ -1,5 +1,5 @@
 use formulars::{ColumnSelection, SelectionError};
-use polars::prelude::{Column, DataFrame, IntoSeries, PlSmallStr, Scalar};
+use polars::prelude::{DataFrame, IntoSeries, PlSmallStr, Scalar};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PySyntaxError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyString, PyTuple, PyType};
@@ -353,9 +353,7 @@ impl BuiltFormula {
 impl BuiltFormula {
     fn iter_fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
         self.inner
-            .terms(formulars::Role::FixedEffect)
-            .iter()
-            .filter_map(formulars::BuiltTerm::as_fixed_effect)
+            .fixed_effects()
             .map(|inner| FittedFixedEffect { inner })
     }
 }
@@ -614,18 +612,11 @@ impl BuiltTerm {
                 .collect::<Vec<_>>(),
         )
     }
-
-    #[getter]
-    fn fixed_effect(&self) -> Option<FittedFixedEffect> {
-        self.inner
-            .as_fixed_effect()
-            .map(|inner| FittedFixedEffect { inner })
-    }
 }
 
 #[pyclass(frozen, module = "formulars")]
 struct FormulaColumn {
-    data: Column,
+    name: String,
     term: formulars::Term,
     contributions: Vec<FactorContribution>,
 }
@@ -633,7 +624,7 @@ struct FormulaColumn {
 impl From<formulars::FormulaColumn<'_>> for FormulaColumn {
     fn from(column: formulars::FormulaColumn<'_>) -> Self {
         Self {
-            data: column.data().clone(),
+            name: column.name().to_owned(),
             term: column.term().clone(),
             contributions: column
                 .contributions()
@@ -760,12 +751,12 @@ impl FixedEffectEncoding {
 #[pymethods]
 impl FormulaColumn {
     fn __repr__(&self) -> &str {
-        self.data.name()
+        &self.name
     }
 
     #[getter]
-    fn data(&self) -> PySeries {
-        PySeries(self.data.as_materialized_series().clone())
+    fn name(&self) -> &str {
+        &self.name
     }
 
     #[getter]

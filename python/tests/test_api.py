@@ -115,15 +115,12 @@ def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
 def test_fitted_fixed_effects_expose_codes_loadings_and_encoding(data):
     model = formulars.parse("y ~ 1 | firm[[x]]").fit(data)[0]
     (effect,) = model.fixed_effects
-    (term,) = model.terms(Role.FixedEffect)
-    assert term.fixed_effect is not None
-    for value in (effect, term.fixed_effect):
-        assert value.codes.to_list() == [0, 1, 0]
-        assert value.intercept is False
-        assert [loading.to_list() for loading in value.loadings] == [[4.0, 5.0, 6.0]]
-        assert value.encoding.codes["code"].to_list() == [0, 1]
-        assert value.encoding.levels["firm"].to_list() == ["a", "b"]
-        assert names(value.effect.group) == ["firm"]
+    assert effect.codes.to_list() == [0, 1, 0]
+    assert effect.intercept is False
+    assert [loading.to_list() for loading in effect.loadings] == [[4.0, 5.0, 6.0]]
+    assert effect.encoding.codes["code"].to_list() == [0, 1]
+    assert effect.encoding.levels["firm"].to_list() == ["a", "b"]
+    assert names(effect.effect.group) == ["firm"]
 
 
 def test_fixed_effects_support_lookup_by_source(data):
@@ -255,13 +252,13 @@ def test_changing_a_returned_object_leaves_the_model_unchanged(data):
     model.design().drop_in_place("y")
     encoding.codes.drop_in_place("code")
     encoding.levels.drop_in_place("z")
-    column.data[0] = True
+    model.design()[column.name][0] = True
     call.parameters.clear()
 
     assert "y" in model.design().columns
     assert encoding.codes.columns == ["code"]
     assert encoding.levels.columns == ["z"]
-    assert column.data.to_list() == [False, True, False]
+    assert model.design()[column.name].to_list() == [False, True, False]
     assert call.parameters == {"omit": "a"}
 
 

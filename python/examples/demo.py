@@ -44,15 +44,16 @@ categorical_terms = fits["y ~ C(category, omit='a') | firm[x1] + year"].select_t
 # Inspect metadata of materialized columns
 for term in interaction_terms.terms(role=formulars.Role.Independent):
     print("Factors:", term.factors)
-    print("Columns:", [column.data.name for column in term.columns])
+    print("Columns:", [column.name for column in term.columns])
 
+design = categorical_terms.design()
 for term in categorical_terms.terms(role=formulars.Role.Independent):
     for factor in term.factors:
         print(factor)
 
     for column in term.columns:
         for contribution in column.contributions:
-            print(contribution.key, column.data)
+            print(contribution.key, design[column.name])
 
 # Select roles before transforming data that has no dependent column.
 predictors = fits.select(roles=[formulars.Role.Independent, formulars.Role.FixedEffect])
