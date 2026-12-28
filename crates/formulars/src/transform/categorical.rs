@@ -657,19 +657,19 @@ impl CategoricalState {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ColumnSelection, FittedFormula, ModelError};
+    use crate::{BuiltFormula, ColumnSelection, ModelError};
     use polars::prelude::{
         CategoricalPhysical, Categories, Column, DataFrame, DataType, FrozenCategories, df,
     };
 
-    fn fit(source: &str, data: &DataFrame) -> Result<FittedFormula, ModelError> {
+    fn fit(source: &str, data: &DataFrame) -> Result<BuiltFormula, ModelError> {
         let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
         let models = models.fit(data, ColumnSelection::All)?;
         Ok(models.iter().next().unwrap().clone())
     }
 
     /// The levels and bins of `model` that have a column
-    fn levels(model: &FittedFormula) -> Vec<String> {
+    fn levels(model: &BuiltFormula) -> Vec<String> {
         let frame = model.frame().unwrap();
         let names = frame.columns().iter().map(|column| column.name());
         names

@@ -2,7 +2,7 @@
 
 mod results;
 
-use formulars::{ColumnSelection, FittedFormulas, Role, parse};
+use formulars::{BuiltFormulas, ColumnSelection, Role, parse};
 use polars::prelude::*;
 use results::{ModelShape, Operation, Output, Results, Sample};
 use std::env;
@@ -52,7 +52,7 @@ fn measure_samples(
     formula: &str,
     operation: Operation,
     samples: usize,
-    mut run: impl FnMut() -> FittedFormulas,
+    mut run: impl FnMut() -> BuiltFormulas,
 ) -> Vec<Sample> {
     drop(black_box(run())); // One unreported warm-up.
     (0..samples)
@@ -73,7 +73,7 @@ fn measure_samples(
         .collect()
 }
 
-fn model_shapes(models: &FittedFormulas) -> Output {
+fn model_shapes(models: &BuiltFormulas) -> Output {
     Output::Fitted {
         models: models
             .iter()

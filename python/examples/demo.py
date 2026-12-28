@@ -24,7 +24,7 @@ fits = formulas.fit(data)  # Construct columns and learn transformation state
 fit = fits[0]  # Integer indexing follows expansion order
 same_fit = fits[fit.formula]  # Look up a fitted formula by its formula string
 
-# A `FittedFormula` exposes its data alongside its meaning
+# A `BuiltFormula` exposes its data alongside its meaning
 frame = fit.frame()
 
 # Select specific `Role`s, e.g., dependent variables, independent variables, and fixed effects
@@ -37,7 +37,7 @@ interaction_terms = fit.select_terms(
     "log(x1)*sqrt(x2)", role=formulars.Role.Independent
 )
 # Select the categorical term in the second formula
-categorical_terms = fits["y ~ C(category, omit='a') | firm + year"].select_terms(
+categorical_terms = fits["y ~ C(category, omit='a') | firm[x1] + year"].select_terms(
     "C(category, omit='a')", role=formulars.Role.Independent
 )
 

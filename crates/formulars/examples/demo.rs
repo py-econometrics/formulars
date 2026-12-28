@@ -22,7 +22,7 @@ fn main() {
     // Stores the expanded formulas
     let formulas = parse(formula).expect("valid formula");
 
-    // Fitting formulas creates a collection of `FittedFormula`s
+    // Fitting formulas creates a collection of `BuiltFormula`s
     // Transformations and data are shared across fitted formulas
     let data = sample_data(1_000_000).expect("valid sample data");
     let fits = formulas
