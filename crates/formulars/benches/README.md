@@ -60,6 +60,8 @@ others contain nulls, NaN or infinities.
   takes a different code path. The copy is made during setup.
 - `mixed_interactions` expands to every interaction of two numeric and two categorical
   columns, so its terms share categorical and numeric parts.
+- `many_levels` interacts 90 values with up to 20 years. Selecting linearly independent
+  columns takes a large part of fitting it.
 - `fixed_effects` combines numeric controls, their interaction and a log transform with
   firm and year-by-group fixed effects. There are up to 10,000 firms and 20 years.
 - The two polynomial workloads produce null rows for nulls, NaN and infinities. They

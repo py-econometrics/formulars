@@ -76,6 +76,7 @@ fn prepare_transform(formula: &'static str) -> Run {
 #[bench::categorical_by_categorical("y ~ C(g1):C(year)")]
 #[bench::fixed_effects("y ~ a*b + log(a) | firm + year:g1")]
 #[bench::mixed_interactions("y ~ a*b*C(g1)*C(g2)")]
+#[bench::many_levels("y ~ C(a)*C(year)")]
 fn parse_and_fit(run: Run) {
     run();
 }
@@ -94,6 +95,7 @@ fn parse_and_fit(run: Run) {
 #[bench::categorical_by_categorical("y ~ C(g1):C(year)")]
 #[bench::fixed_effects("y ~ a*b + log(a) | firm + year:g1")]
 #[bench::mixed_interactions("y ~ a*b*C(g1)*C(g2)")]
+#[bench::many_levels("y ~ C(a)*C(year)")]
 fn transform(run: Run) {
     run();
 }
