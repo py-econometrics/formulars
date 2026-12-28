@@ -19,7 +19,7 @@ use polars_arrow::compute::utils::combine_validities_and;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use winnow::Parser;
 use winnow::combinator::fail;
 use winnow::error::{ContextError, StrContext, StrContextValue};
@@ -1140,14 +1140,14 @@ impl Formulas {
             .collect::<Vec<_>>();
 
         // Fit factors once across every formula
-        let mut factors = evaluate_terms(&terms, data, Mode::Fit)?;
+        let factors = evaluate_terms(&terms, data, Mode::Fit)?;
 
         let fitted = fitted_factors(&factors);
         let formulas = lowered
             .iter()
             .map(|formula| formula.fitted(&fitted, &selection))
             .collect();
-        BuiltFormulas::build(formulas, &mut factors, data.height())
+        BuiltFormulas::build(formulas, &factors, data.height())
     }
 }
 
@@ -1270,16 +1270,12 @@ impl BuiltFactor {
         requested
             .iter()
             .copied()
-            .filter(|&position| self.output.columns()[position].is_none())
+            .filter(|&position| self.output.columns()[position].get().is_none())
             .collect()
     }
 
     /// Builds the indicators or products in `columns`
-    fn build(
-        &mut self,
-        factors: &[BuiltFactor],
-        columns: &BTreeSet<usize>,
-    ) -> Result<(), ModelError> {
+    fn build(&self, factors: &[BuiltFactor], columns: &BTreeSet<usize>) -> Result<(), ModelError> {
         let factor = &self.fitted.factor;
         let frame = match (self.output.codes(), &factor.kind) {
             (Some(codes), _) => call_result(factor, codes.indicators(columns))?,
@@ -1352,7 +1348,7 @@ impl BuiltTerm {
                 fitted
                     .selected
                     .iter()
-                    .map(|&position| source.output.columns()[position].clone())
+                    .map(|&position| source.output.columns()[position].get().cloned())
                     .collect::<Option<_>>()
                     .expect("the columns of a term are built before they're read")
             }
@@ -1459,7 +1455,7 @@ impl BuiltExpression {
 
     pub(crate) fn build(
         fitted: FittedExpression,
-        factors: &mut [BuiltFactor],
+        factors: &[BuiltFactor],
         height: usize,
     ) -> Result<Self, ModelError> {
         let terms = build_terms(factors, fitted.terms, height)?;
@@ -1631,16 +1627,11 @@ pub(crate) fn fitted_factors(factors: &[BuiltFactor]) -> Vec<&FittedFactor> {
 }
 
 fn build_factor(
-    scheduled: &mut [BuiltFactor],
+    scheduled: &[BuiltFactor],
     factor: &Arc<Factor>,
     requested: &BTreeSet<usize>,
 ) -> Result<(), ModelError> {
-    let position = scheduled
-        .iter()
-        .position(|entry| factor.is_same(&entry.fitted.factor))
-        .expect("factor must be transformed before its consumer");
-    let (earlier, rest) = scheduled.split_at_mut(position);
-    let built = &mut rest[0];
+    let built = lookup_factor(scheduled, factor);
     let columns = built.unbuilt(requested);
     if columns.is_empty() {
         return Ok(());
@@ -1659,14 +1650,14 @@ fn build_factor(
             .map(|(_, pair)| pair)
             .unzip();
         for (argument, columns) in arguments.iter().zip([left, right]) {
-            build_factor(earlier, argument, &columns)?;
+            build_factor(scheduled, argument, &columns)?;
         }
     }
-    built.build(earlier, &columns)
+    built.build(scheduled, &columns)
 }
 
 fn build_terms(
-    factors: &mut [BuiltFactor],
+    factors: &[BuiltFactor],
     terms: Vec<FittedTerm>,
     height: usize,
 ) -> Result<Vec<BuiltTerm>, ModelError> {
@@ -1778,7 +1769,7 @@ fn valid_rows(
         let factor = &fitted.factor;
         let values = match output.codes() {
             Some(codes) => vec![codes.codes()],
-            None => output.columns().iter().flatten().collect(),
+            None => output.columns().iter().filter_map(OnceLock::get).collect(),
         };
         for column in values {
             // Two factors can have columns of the same name
