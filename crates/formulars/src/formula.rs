@@ -1,5 +1,5 @@
 use crate::fit::{Definition, Fit, Mode};
-use crate::model::{FittedFormula, FittedFormulas, ModelError};
+use crate::model::{BuiltFormula, BuiltFormulas, ModelError};
 use crate::parse::{
     FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult, is_identifier_character, parse_scalar,
 };
@@ -1007,7 +1007,7 @@ impl Formula {
         factors: &mut [BuiltFactor],
         data: &DataFrame,
         selection: &ColumnSelection,
-    ) -> Result<FittedFormula, ModelError> {
+    ) -> Result<BuiltFormula, ModelError> {
         let fixed_effects = self.fixed_effects().collect::<Vec<_>>();
         let expressions = self
             .expressions
@@ -1033,13 +1033,13 @@ impl Formula {
                     .map(|child| child.assemble(factors, data, selection))
                     .collect::<Result<Vec<_>, ModelError>>()?;
                 let expression =
-                    FittedExpression::new(data.height(), built, FittedFormulas::new(children))
+                    BuiltExpression::new(data.height(), built, BuiltFormulas::new(children))
                         .map_err(TransformError::from)?;
                 Ok((role, expression))
             })
             .collect::<Result<BTreeMap<_, _>, ModelError>>()?;
 
-        Ok(FittedFormula::new(self.clone(), expressions, *selection))
+        Ok(BuiltFormula::new(self.clone(), expressions, *selection))
     }
 
     fn collect_terms<'a>(&'a self, output: &mut Vec<&'a Term>) {
@@ -1126,7 +1126,7 @@ impl Formulas {
         &self,
         data: &DataFrame,
         selection: ColumnSelection,
-    ) -> Result<FittedFormulas, ModelError> {
+    ) -> Result<BuiltFormulas, ModelError> {
         for formula in &self.formulas {
             formula.validate()?;
         }
@@ -1152,7 +1152,7 @@ impl Formulas {
             .map(|formula| formula.assemble(&mut factors, data, &selection))
             .collect::<Result<Vec<_>, ModelError>>()?;
 
-        Ok(FittedFormulas::new(entries))
+        Ok(BuiltFormulas::new(entries))
     }
 }
 
@@ -1416,14 +1416,14 @@ impl BuiltTerm {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct FittedExpression {
+pub(crate) struct BuiltExpression {
     terms: Vec<BuiltTerm>,
     frame: DataFrame,
-    children: FittedFormulas,
+    children: BuiltFormulas,
 }
 
-impl FittedExpression {
-    fn new(height: usize, terms: Vec<BuiltTerm>, children: FittedFormulas) -> PolarsResult<Self> {
+impl BuiltExpression {
+    fn new(height: usize, terms: Vec<BuiltTerm>, children: BuiltFormulas) -> PolarsResult<Self> {
         let columns = terms
             .iter()
             .flat_map(|term| term.columns.iter().cloned())
@@ -1453,7 +1453,7 @@ impl FittedExpression {
         &self.frame
     }
 
-    pub(crate) fn children(&self) -> &FittedFormulas {
+    pub(crate) fn children(&self) -> &BuiltFormulas {
         &self.children
     }
 
@@ -1471,7 +1471,7 @@ impl FittedExpression {
             .collect::<Result<Vec<_>, ModelError>>()?;
 
         Ok(
-            Self::new(data.height(), terms, FittedFormulas::new(children))
+            Self::new(data.height(), terms, BuiltFormulas::new(children))
                 .map_err(TransformError::from)?,
         )
     }
@@ -1490,7 +1490,7 @@ impl FittedExpression {
             .cloned()
             .collect::<Vec<_>>();
 
-        Self::new(self.frame.height(), terms, FittedFormulas::new(Vec::new()))
+        Self::new(self.frame.height(), terms, BuiltFormulas::new(Vec::new()))
             .map_err(SelectionError::Frame)
     }
 }
@@ -1939,7 +1939,7 @@ mod tests {
     }
 
     /// The first model of `source`, which keeps linearly dependent columns
-    fn fit(source: &str, data: &DataFrame) -> FittedFormula {
+    fn fit(source: &str, data: &DataFrame) -> BuiltFormula {
         let models = crate::parse(source).unwrap();
         let models = models.fit(data, ColumnSelection::All).unwrap();
         models.iter().next().unwrap().clone()
@@ -1951,7 +1951,7 @@ mod tests {
     }
 
     /// The names of the columns on the right-hand side
-    fn names(model: &FittedFormula) -> Vec<&str> {
+    fn names(model: &BuiltFormula) -> Vec<&str> {
         let frame = model.expression(Role::Independent).unwrap().frame();
         frame
             .columns()
@@ -1961,7 +1961,7 @@ mod tests {
     }
 
     /// A column on the right-hand side as floats
-    fn values(model: &FittedFormula, name: &str) -> Vec<Option<f64>> {
+    fn values(model: &BuiltFormula, name: &str) -> Vec<Option<f64>> {
         let frame = model.expression(Role::Independent).unwrap().frame();
         let column = frame
             .column(name)

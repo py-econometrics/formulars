@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod _formulars {
     #[pymodule_export]
     use super::{
-        BuiltTerm, Factor, FactorContribution, FittedFixedEffect, FittedFormula, FittedFormulas,
+        BuiltFormula, BuiltFormulas, BuiltTerm, Factor, FactorContribution, FittedFixedEffect,
         FixedEffect, FixedEffectEncoding, Formula, FormulaColumn, Formulas, Role, Term,
         TransformCall, TransformState, parse, parse_many,
     };
@@ -149,7 +149,7 @@ impl Formulas {
         py: Python<'_>,
         data: &Bound<'_, PyAny>,
         full_rank: bool,
-    ) -> PyResult<FittedFormulas> {
+    ) -> PyResult<BuiltFormulas> {
         let data = read_columns(data, &self.inner.input_names())?;
         let selection = if full_rank {
             ColumnSelection::FullRank
@@ -157,21 +157,21 @@ impl Formulas {
             ColumnSelection::All
         };
         py.detach(|| self.inner.fit(&data, selection))
-            .map(|inner| FittedFormulas { inner })
+            .map(|inner| BuiltFormulas { inner })
             .map_err(value_error)
     }
 }
 
 #[pyclass(frozen, module = "formulars")]
-struct FittedFormulas {
-    inner: formulars::FittedFormulas,
+struct BuiltFormulas {
+    inner: formulars::BuiltFormulas,
 }
 
 #[pymethods]
-impl FittedFormulas {
+impl BuiltFormulas {
     #[new]
     fn new(saved: &[u8]) -> PyResult<Self> {
-        formulars::FittedFormulas::restore(saved)
+        formulars::BuiltFormulas::restore(saved)
             .map(|inner| Self { inner })
             .map_err(value_error)
     }
@@ -198,7 +198,7 @@ impl FittedFormulas {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         repr(
             py,
-            "FittedFormulas",
+            "BuiltFormulas",
             self.inner.iter().map(|model| model.formula().to_string()),
             true,
         )
@@ -208,7 +208,7 @@ impl FittedFormulas {
         self.inner.len()
     }
 
-    fn __getitem__(&self, key: FormulaKey) -> PyResult<FittedFormula> {
+    fn __getitem__(&self, key: FormulaKey) -> PyResult<BuiltFormula> {
         let inner = match &key {
             FormulaKey::Index(index) => position(*index, self.inner.len())
                 .and_then(|index| self.inner.iter().nth(index))
@@ -220,7 +220,7 @@ impl FittedFormulas {
                 .ok_or_else(|| PyKeyError::new_err(source.clone()))?,
         };
         let inner = inner.clone();
-        Ok(FittedFormula { inner })
+        Ok(BuiltFormula { inner })
     }
 
     fn transform(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Self> {
@@ -248,19 +248,19 @@ impl FittedFormulas {
 }
 
 #[pyclass(frozen, module = "formulars")]
-struct FittedFormula {
-    inner: formulars::FittedFormula,
+struct BuiltFormula {
+    inner: formulars::BuiltFormula,
 }
 
 #[pymethods]
-impl FittedFormula {
+impl BuiltFormula {
     fn __reduce__<'py>(
         &self,
         py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyAny>, (FittedFormulas, usize))> {
+    ) -> PyResult<(Bound<'py, PyAny>, (BuiltFormulas, usize))> {
         let inner = self.inner.clone().into();
         let getitem = py.import("operator")?.getattr("getitem")?;
-        Ok((getitem, (FittedFormulas { inner }, 0)))
+        Ok((getitem, (BuiltFormulas { inner }, 0)))
     }
 
     fn __copy__(slf: Py<Self>) -> Py<Self> {
@@ -274,7 +274,7 @@ impl FittedFormula {
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         repr(
             py,
-            "FittedFormula",
+            "BuiltFormula",
             [self.inner.formula().to_string()],
             false,
         )
@@ -319,8 +319,8 @@ impl FittedFormula {
             .map_err(selection_error)
     }
 
-    fn children(&self, role: Role) -> FittedFormulas {
-        FittedFormulas {
+    fn children(&self, role: Role) -> BuiltFormulas {
+        BuiltFormulas {
             inner: self.inner.children(role.into()).clone(),
         }
     }
@@ -350,7 +350,7 @@ impl FittedFormula {
     }
 }
 
-impl FittedFormula {
+impl BuiltFormula {
     fn iter_fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
         self.inner
             .terms(formulars::Role::FixedEffect)

@@ -134,9 +134,9 @@ fn position<T>(items: &mut Vec<T>, item: T, predicate: impl Fn(&T) -> bool) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FittedFormula, Role};
+    use crate::{BuiltFormula, Role};
 
-    fn fit(source: &str, selection: ColumnSelection) -> FittedFormula {
+    fn fit(source: &str, selection: ColumnSelection) -> BuiltFormula {
         let data = polars::df!(
             "y" => [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
             "a" => ["p", "p", "q", "q", "r", "r"],
@@ -149,7 +149,7 @@ mod tests {
         models.iter().next().unwrap().clone()
     }
 
-    fn columns(model: &FittedFormula, role: Role) -> Vec<String> {
+    fn columns(model: &BuiltFormula, role: Role) -> Vec<String> {
         let columns = model.columns(role).unwrap();
         columns
             .map(|column| column.data().name().to_string())

@@ -1,6 +1,6 @@
 use crate::fit::Mode;
 use crate::formula::{
-    BuiltFactor, BuiltTerm, FittedExpression, Role, Term, ValidationError, column_validity,
+    BuiltExpression, BuiltFactor, BuiltTerm, Role, Term, ValidationError, column_validity,
     evaluate_terms, input_names, parse_one, restore_factors, save_factors,
 };
 use crate::parse::{ParseResult, parse_term};
@@ -17,16 +17,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug)]
-pub struct FittedFormula {
+pub struct BuiltFormula {
     formula: Formula,
-    expressions: BTreeMap<Role, FittedExpression>,
+    expressions: BTreeMap<Role, BuiltExpression>,
     selection: ColumnSelection,
 }
 
-impl FittedFormula {
+impl BuiltFormula {
     pub(crate) fn new(
         formula: Formula,
-        expressions: BTreeMap<Role, FittedExpression>,
+        expressions: BTreeMap<Role, BuiltExpression>,
         selection: ColumnSelection,
     ) -> Self {
         Self {
@@ -75,7 +75,7 @@ impl FittedFormula {
     pub fn terms(&self, role: Role) -> &[BuiltTerm] {
         self.expressions
             .get(&role)
-            .map_or(&[], FittedExpression::terms)
+            .map_or(&[], BuiltExpression::terms)
     }
 
     pub(crate) fn assemble(
@@ -107,7 +107,7 @@ impl FittedFormula {
         self.assemble(&mut factors, data)
     }
 
-    pub(crate) fn expression(&self, role: Role) -> Option<&FittedExpression> {
+    pub(crate) fn expression(&self, role: Role) -> Option<&BuiltExpression> {
         self.expressions
             .get(&role)
             .filter(|transformed| !transformed.is_empty())
@@ -148,18 +148,18 @@ impl FittedFormula {
         ))
     }
 
-    pub fn children(&self, role: Role) -> &FittedFormulas {
-        static EMPTY: FittedFormulas = FittedFormulas {
+    pub fn children(&self, role: Role) -> &BuiltFormulas {
+        static EMPTY: BuiltFormulas = BuiltFormulas {
             entries: Vec::new(),
         };
 
         self.expressions
             .get(&role)
-            .map_or(&EMPTY, FittedExpression::children)
+            .map_or(&EMPTY, BuiltExpression::children)
     }
 
     /// The formula followed by its child formulas
-    fn with_children(&self) -> Vec<&FittedFormula> {
+    fn with_children(&self) -> Vec<&BuiltFormula> {
         let mut formulas = vec![self];
         for expression in self.expressions.values() {
             for child in expression.children() {
@@ -183,16 +183,16 @@ impl FittedFormula {
 }
 
 #[derive(Clone, Debug)]
-pub struct FittedFormulas {
-    entries: Vec<FittedFormula>,
+pub struct BuiltFormulas {
+    entries: Vec<BuiltFormula>,
 }
 
-impl FittedFormulas {
-    pub(crate) fn new(entries: Vec<FittedFormula>) -> Self {
+impl BuiltFormulas {
+    pub(crate) fn new(entries: Vec<BuiltFormula>) -> Self {
         Self { entries }
     }
 
-    pub fn iter(&self) -> std::slice::Iter<'_, FittedFormula> {
+    pub fn iter(&self) -> std::slice::Iter<'_, BuiltFormula> {
         self.entries.iter()
     }
 
@@ -204,21 +204,21 @@ impl FittedFormulas {
         self.entries.is_empty()
     }
 
-    fn get(&self, formula: &Formula) -> Option<&FittedFormula> {
+    fn get(&self, formula: &Formula) -> Option<&BuiltFormula> {
         self.entries.iter().find(|model| model.formula() == formula)
     }
 
-    pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&FittedFormula>> {
+    pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&BuiltFormula>> {
         let formula = parse_one(source)?;
         Ok(self.get(&formula))
     }
 
     pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
-        self.iter().flat_map(FittedFormula::input_names).collect()
+        self.iter().flat_map(BuiltFormula::input_names).collect()
     }
 
     pub fn transform(&self, data: &DataFrame) -> Result<Self, ModelError> {
-        let terms: Vec<&Term> = self.iter().flat_map(FittedFormula::all_terms).collect();
+        let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
         let mut factors = evaluate_terms(&terms, data, Mode::Transform)?;
 
         let entries = self
@@ -243,7 +243,7 @@ impl FittedFormulas {
     }
 
     pub fn save(&self) -> Result<Vec<u8>, ModelError> {
-        if !self.iter().all(FittedFormula::is_full) {
+        if !self.iter().all(BuiltFormula::is_full) {
             return Err(ModelError::Saved(
                 "cannot pickle a selection; pickle the fitted formula and select after loading"
                     .into(),
@@ -253,7 +253,7 @@ impl FittedFormulas {
             .iter()
             .map(|model| (model.formula.to_string(), model.selection))
             .collect::<Vec<_>>();
-        let terms: Vec<&Term> = self.iter().flat_map(FittedFormula::all_terms).collect();
+        let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
 
         let mut output = Vec::new();
         encode::write(&mut output, VERSION)?;
@@ -308,13 +308,13 @@ impl FittedFormulas {
 
 /// Whether all columns of `formulas` have finite, non-null values in a given row
 fn validity<'a>(
-    formulas: impl IntoIterator<Item = &'a FittedFormula>,
+    formulas: impl IntoIterator<Item = &'a BuiltFormula>,
     height: usize,
 ) -> PolarsResult<BooleanChunked> {
     let mut seen = HashSet::new();
     let (columns, checks): (Vec<_>, Vec<_>) = formulas
         .into_iter()
-        .flat_map(FittedFormula::with_children)
+        .flat_map(BuiltFormula::with_children)
         .flat_map(|formula| formula.expressions.values())
         .flat_map(|expression| expression.columns())
         // Columns of the same name have the same values
@@ -348,15 +348,15 @@ fn validity<'a>(
     Ok(frame.column("is_valid")?.bool()?.clone())
 }
 
-impl From<FittedFormula> for FittedFormulas {
-    fn from(model: FittedFormula) -> Self {
+impl From<BuiltFormula> for BuiltFormulas {
+    fn from(model: BuiltFormula) -> Self {
         Self::new(vec![model])
     }
 }
 
-impl<'a> IntoIterator for &'a FittedFormulas {
-    type Item = &'a FittedFormula;
-    type IntoIter = std::slice::Iter<'a, FittedFormula>;
+impl<'a> IntoIterator for &'a BuiltFormulas {
+    type Item = &'a BuiltFormula;
+    type IntoIter = std::slice::Iter<'a, BuiltFormula>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.entries.iter()
@@ -436,21 +436,21 @@ impl std::error::Error for SelectionError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{FittedFormula, FittedFormulas, Role, SelectionError};
+    use super::{BuiltFormula, BuiltFormulas, Role, SelectionError};
     use crate::ColumnSelection;
     use polars::prelude::{BooleanChunked, DataFrame, PlSmallStr, df};
 
-    fn fit_many(sources: &[&str], data: &DataFrame) -> FittedFormulas {
+    fn fit_many(sources: &[&str], data: &DataFrame) -> BuiltFormulas {
         let formulas = crate::parse_many(sources.iter().copied()).unwrap();
         formulas.fit(data, ColumnSelection::FullRank).unwrap()
     }
 
-    fn fit(source: &str, data: &DataFrame) -> FittedFormula {
+    fn fit(source: &str, data: &DataFrame) -> BuiltFormula {
         let models = fit_many(&[source], data);
         models.iter().next().unwrap().clone()
     }
 
-    fn names(model: &FittedFormula) -> Vec<PlSmallStr> {
+    fn names(model: &BuiltFormula) -> Vec<PlSmallStr> {
         model.frame().unwrap().get_column_names_owned()
     }
 
@@ -474,10 +474,10 @@ mod tests {
         }
 
         // Equality of frames ignores the names and dtypes of their columns
-        fn frames(models: &FittedFormulas) -> Vec<(SchemaRef, DataFrame)> {
+        fn frames(models: &BuiltFormulas) -> Vec<(SchemaRef, DataFrame)> {
             models
                 .iter()
-                .flat_map(FittedFormula::with_children)
+                .flat_map(BuiltFormula::with_children)
                 .map(|model| model.frame().unwrap())
                 .map(|frame| (frame.schema().clone(), frame))
                 .collect()
@@ -495,7 +495,7 @@ mod tests {
                 for selection in [ColumnSelection::FullRank, ColumnSelection::All] {
                     let models = crate::parse(source).unwrap();
                     let models = models.fit(&data(), selection).unwrap();
-                    let restored = FittedFormulas::restore(&models.save().unwrap()).unwrap();
+                    let restored = BuiltFormulas::restore(&models.save().unwrap()).unwrap();
                     let new = data().slice(1, 2);
                     assert_eq!(
                         frames(&restored.transform(&new).unwrap()),
@@ -509,7 +509,7 @@ mod tests {
         #[test]
         fn restored_formulas_have_columns_but_no_rows() {
             let models = fit_many(&["y ~ poly(x, 2) + firm"], &data());
-            let restored = FittedFormulas::restore(&models.save().unwrap()).unwrap();
+            let restored = BuiltFormulas::restore(&models.save().unwrap()).unwrap();
             let empty = models.transform(&data().clear()).unwrap();
             assert_eq!(frames(&restored), frames(&empty));
         }
@@ -521,7 +521,7 @@ mod tests {
                 model.select(&[Role::Independent]).unwrap(),
                 model.select_terms("x", Role::Independent).unwrap(),
             ] {
-                assert!(FittedFormulas::from(selection).save().is_err());
+                assert!(BuiltFormulas::from(selection).save().is_err());
             }
         }
 
@@ -531,7 +531,7 @@ mod tests {
             let version = rmp_serde::to_vec(VERSION).unwrap();
             let mut other = rmp_serde::to_vec("0.0.0").unwrap();
             other.extend(saved.strip_prefix(version.as_slice()).unwrap());
-            assert!(FittedFormulas::restore(&other).is_err());
+            assert!(BuiltFormulas::restore(&other).is_err());
         }
 
         #[test]
@@ -541,15 +541,15 @@ mod tests {
                 .unwrap();
             for length in 0..saved.len() {
                 let truncated = &saved[..length];
-                assert!(FittedFormulas::restore(truncated).is_err(), "{length}");
+                assert!(BuiltFormulas::restore(truncated).is_err(), "{length}");
             }
             let extended = [saved.as_slice(), &[0]].concat();
-            assert!(FittedFormulas::restore(&extended).is_err());
+            assert!(BuiltFormulas::restore(&extended).is_err());
 
             let mut unparsable = saved;
             let tilde = unparsable.iter().position(|&byte| byte == b'~').unwrap();
             unparsable[tilde] = b'(';
-            assert!(FittedFormulas::restore(&unparsable).is_err());
+            assert!(BuiltFormulas::restore(&unparsable).is_err());
         }
     }
 
@@ -557,7 +557,7 @@ mod tests {
         use super::*;
         use crate::FittedFixedEffect;
 
-        fn fixed_effect(model: &FittedFormula) -> FittedFixedEffect {
+        fn fixed_effect(model: &BuiltFormula) -> FittedFixedEffect {
             let term = &model.terms(Role::FixedEffect)[0];
             term.as_fixed_effect().unwrap()
         }
@@ -906,7 +906,7 @@ mod tests {
                 model.select(&[Role::Independent]).unwrap(),
                 model.select_terms("x", Role::Independent).unwrap(),
             ] {
-                let models = FittedFormulas::from(selection);
+                let models = BuiltFormulas::from(selection);
                 assert!(models.get_by_str("y ~ x").unwrap().is_some());
             }
         }
