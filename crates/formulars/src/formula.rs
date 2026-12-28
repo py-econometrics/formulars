@@ -755,13 +755,14 @@ impl Term {
                 interaction: Arc::clone(&fitted(interaction).factor),
             },
         };
-        let columns = match self.source() {
+        let candidates = match self.source() {
             Some(source) => fitted(source).metadata.clone(),
             None => vec![ColumnMetadata::intercept()],
         };
         FittedTerm {
             term: Self { kind },
-            columns,
+            selected: (0..candidates.len()).collect(),
+            columns: candidates,
         }
     }
 }
@@ -1313,28 +1314,19 @@ impl FittedFactor {
 pub(crate) struct FittedTerm {
     term: Term,
     columns: Vec<ColumnMetadata>,
+    selected: BTreeSet<usize>,
 }
 
 impl FittedTerm {
     pub(crate) fn select_columns(mut self, kept: &BTreeSet<PlSmallStr>) -> Self {
-        self.columns.retain(|column| kept.contains(&column.name));
+        self.selected
+            .retain(|&position| kept.contains(&self.columns[position].name));
         self
     }
 
-    fn positions(&self, source: &FittedFactor) -> BTreeSet<usize> {
-        let names = self
-            .columns
-            .iter()
-            .map(|column| &column.name)
-            .collect::<BTreeSet<_>>();
-        let candidates = &source.metadata;
-        (0..candidates.len())
-            .filter(|&position| names.contains(&candidates[position].name))
-            .collect()
-    }
-
-    pub(crate) fn columns(&self) -> impl Iterator<Item = (&Term, &ColumnMetadata)> {
-        self.columns.iter().map(|column| (&self.term, column))
+    pub(crate) fn selected_columns(&self) -> impl Iterator<Item = (&Term, &ColumnMetadata)> {
+        let positions = self.selected.iter();
+        positions.map(|&position| (&self.term, &self.columns[position]))
     }
 }
 
@@ -1349,9 +1341,10 @@ impl BuiltTerm {
         let columns = match fitted.term.source() {
             Some(source) => {
                 let source = lookup_factor(factors, source);
-                let positions = fitted.positions(source).into_iter();
-                positions
-                    .map(|position| source.output.columns()[position].clone())
+                fitted
+                    .selected
+                    .iter()
+                    .map(|&position| source.output.columns()[position].clone())
                     .collect::<Option<_>>()
                     .expect("the columns of a term are built before they're read")
             }
@@ -1359,7 +1352,10 @@ impl BuiltTerm {
                 let ones = |metadata: &ColumnMetadata| {
                     Column::new_scalar(metadata.name.clone(), Scalar::from(1.0_f64), height)
                 };
-                fitted.columns.iter().map(ones).collect()
+                fitted
+                    .selected_columns()
+                    .map(|(_, column)| ones(column))
+                    .collect()
             }
         };
         Self { fitted, columns }
@@ -1376,10 +1372,10 @@ impl BuiltTerm {
     pub fn columns(&self) -> impl Iterator<Item = FormulaColumn<'_>> {
         self.columns
             .iter()
-            .zip(&self.fitted.columns)
-            .map(|(data, metadata)| FormulaColumn {
+            .zip(self.fitted.selected_columns())
+            .map(|(data, (term, metadata))| FormulaColumn {
                 data,
-                term: &self.fitted.term,
+                term,
                 metadata,
             })
     }
@@ -1655,8 +1651,7 @@ fn build_terms(
 ) -> Result<Vec<BuiltTerm>, ModelError> {
     for term in &terms {
         if let Some(source) = term.term.source() {
-            let positions = term.positions(lookup_factor(factors, source));
-            build_factor(factors, source, &positions)?;
+            build_factor(factors, source, &term.selected)?;
         }
     }
     let built = terms.into_iter();
