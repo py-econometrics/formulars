@@ -647,7 +647,7 @@ mod tests {
     use crate::{BuiltFormula, ColumnSelection, ModelError};
     use polars::prelude::{
         CategoricalPhysical, Categories, Column, DataFrame, DataType, FrozenCategories, IntoColumn,
-        NamedFrom, Series, StructChunked, df,
+        NamedFrom, Series, StructChunked, TimeUnit, TimeZone, df,
     };
 
     fn fit(source: &str, data: &DataFrame) -> Result<BuiltFormula, ModelError> {
@@ -698,6 +698,7 @@ mod tests {
         let field = Series::new("field".into(), [0.123_456_71]);
         let structs = StructChunked::from_series("x".into(), 1, [field].iter()).unwrap();
         let bytes = "a".repeat(100);
+        let utc = DataType::Datetime(TimeUnit::Milliseconds, Some(TimeZone::UTC));
         for (x, expected) in [
             (
                 Column::new("x".into(), [123_456_789.125_f64]),
@@ -713,6 +714,10 @@ mod tests {
             (
                 Column::new("x".into(), [bytes.as_bytes()]),
                 &format!("b\"{bytes}\""),
+            ),
+            (
+                Column::new("x".into(), [0_i64]).cast(&utc).unwrap(),
+                "1970-01-01 00:00:00 UTC",
             ),
         ] {
             let model = fit("C(x)", &x.into_frame()).unwrap();
