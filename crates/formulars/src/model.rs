@@ -162,6 +162,69 @@ impl FittedFormulas {
 
         Ok(Self { entries })
     }
+
+    pub fn save(&self) -> Result<Vec<u8>, ModelError> {
+        if !self.iter().all(FittedFormula::is_full) {
+            return Err(ModelError::Saved(
+                "cannot pickle a selection; pickle the whole fitted formula and select after loading"
+                    .into(),
+            ));
+        }
+        let formulas = self
+            .iter()
+            .map(|fitted| (fitted.formula.to_string(), fitted.selection))
+            .collect::<Vec<_>>();
+        let terms: Vec<&Term> = self.iter().flat_map(FittedFormula::all_terms).collect();
+
+        let mut output = Vec::new();
+        encode::write(&mut output, VERSION)?;
+        encode::write(&mut output, &formulas)?;
+        save_factors(&terms, &mut output)?;
+        Ok(output)
+    }
+
+    pub fn restore(mut input: &[u8]) -> Result<Self, ModelError> {
+        let version: String = decode::from_read(&mut input)?;
+        if version != VERSION {
+            return Err(ModelError::Saved(format!(
+                "saved with formulars {version}, but this is formulars {VERSION}; fit the formula again"
+            )));
+        }
+        let formulas: Vec<(String, ColumnSelection)> = decode::from_read(&mut input)?;
+        let formulas = formulas
+            .iter()
+            .map(|(source, selection)| {
+                let formula =
+                    parse_one(source).map_err(|error| ModelError::Saved(error.to_string()))?;
+                Ok((formula, *selection))
+            })
+            .collect::<Result<Vec<_>, ModelError>>()?;
+        let terms: Vec<&Term> = formulas
+            .iter()
+            .flat_map(|(formula, _)| formula.all_terms())
+            .collect();
+        let factors = restore_factors(&terms, &mut input)?;
+        if !input.is_empty() {
+            return Err(ModelError::Saved(
+                "invalid saved formula: trailing bytes".into(),
+            ));
+        }
+
+        let factors = factors.iter().collect::<Vec<_>>();
+        let entries = formulas
+            .iter()
+            .map(|(formula, selection)| formula.fitted(&factors, selection))
+            .collect();
+        Ok(Self { entries })
+    }
+}
+
+impl From<FittedFormula> for FittedFormulas {
+    fn from(fitted: FittedFormula) -> Self {
+        Self {
+            entries: vec![fitted],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -311,74 +374,11 @@ impl BuiltFormulas {
         ))
     }
 
-    pub fn save(&self) -> Result<Vec<u8>, ModelError> {
-        if !self.iter().all(|model| model.fitted.is_full()) {
-            return Err(ModelError::Saved(
-                "cannot pickle a selection; pickle the fitted formula and select after loading"
-                    .into(),
-            ));
-        }
-        let formulas = self
-            .iter()
-            .map(|model| (model.formula().to_string(), model.fitted.selection))
-            .collect::<Vec<_>>();
-        let terms: Vec<&Term> = self
-            .iter()
-            .flat_map(|model| model.fitted.all_terms())
-            .collect();
-
-        let mut output = Vec::new();
-        encode::write(&mut output, VERSION)?;
-        encode::write(&mut output, &formulas)?;
-        save_factors(&terms, &mut output)?;
-        Ok(output)
-    }
-
-    pub fn restore(mut input: &[u8]) -> Result<Self, ModelError> {
-        let version: String = decode::from_read(&mut input)?;
-        if version != VERSION {
-            return Err(ModelError::Saved(format!(
-                "saved with formulars {version}, but this is formulars {VERSION}; fit the formula again"
-            )));
-        }
-        let formulas: Vec<(String, ColumnSelection)> = decode::from_read(&mut input)?;
-        let formulas = formulas
-            .iter()
-            .map(|(source, selection)| {
-                let formula =
-                    parse_one(source).map_err(|error| ModelError::Saved(error.to_string()))?;
-                Ok((formula, *selection))
-            })
-            .collect::<Result<Vec<_>, ModelError>>()?;
-        let terms: Vec<&Term> = formulas
-            .iter()
-            .flat_map(|(formula, _)| formula.all_terms())
-            .collect();
-        let factors = restore_factors(&terms, &mut input)?;
-        if !input.is_empty() {
-            return Err(ModelError::Saved(
-                "invalid saved formula: trailing bytes".into(),
-            ));
-        }
-
-        let formulas = formulas
-            .iter()
-            .map(|(formula, selection)| formula.fitted(&factors.fitted(), selection))
-            .collect();
-        Ok(Self::build(formulas, factors))
-    }
-
     pub fn is_valid(&self) -> PolarsResult<BooleanChunked> {
         self.iter()
             .next()
             .map(BuiltFormula::is_valid)
             .ok_or_else(|| PolarsError::NoData("no fitted formulas to check".into()))
-    }
-}
-
-impl From<BuiltFormula> for BuiltFormulas {
-    fn from(model: BuiltFormula) -> Self {
-        Self::new(vec![model])
     }
 }
 
@@ -462,7 +462,7 @@ impl std::error::Error for SelectionError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{BuiltFormula, BuiltFormulas, Role, SelectionError};
+    use super::{BuiltFormula, BuiltFormulas, FittedFormulas, Role, SelectionError};
     use crate::ColumnSelection;
     use polars::prelude::{BooleanChunked, DataFrame, PlSmallStr, df};
 
@@ -517,7 +517,7 @@ mod tests {
         }
 
         #[test]
-        fn restored_formulas_transform_like_the_saved_ones() {
+        fn restored_formulas_are_the_saved_ones() {
             for source in [
                 "y ~ poly(x, degree=2) + scale(x) + log(x)",
                 "y ~ C(firm, ref='a')*x + firm:C(year)",
@@ -528,7 +528,9 @@ mod tests {
                 for selection in [ColumnSelection::FullRank, ColumnSelection::All] {
                     let models = crate::parse(source).unwrap();
                     let models = models.fit(&data(), selection).unwrap();
-                    let restored = BuiltFormulas::restore(&models.save().unwrap()).unwrap();
+                    let fitted = models.fitted();
+                    let restored = FittedFormulas::restore(&fitted.save().unwrap()).unwrap();
+                    assert_eq!(format!("{restored:?}"), format!("{fitted:?}"));
                     let new = data().slice(1, 2);
                     assert_eq!(
                         frames(&restored.transform(&new).unwrap()),
@@ -540,49 +542,43 @@ mod tests {
         }
 
         #[test]
-        fn restored_formulas_have_columns_but_no_rows() {
-            let models = fit_many(&["y ~ poly(x, 2) + firm"], &data());
-            let restored = BuiltFormulas::restore(&models.save().unwrap()).unwrap();
-            let empty = models.transform(&data().clear()).unwrap();
-            assert_eq!(frames(&restored), frames(&empty));
-        }
-
-        #[test]
         fn selections_cannot_be_saved() {
             let model = fit("y ~ x + firm", &data());
             for selection in [
                 model.select(&[Role::Independent]).unwrap(),
                 model.select_terms("x", Role::Independent).unwrap(),
             ] {
-                assert!(BuiltFormulas::from(selection).save().is_err());
+                let fitted = FittedFormulas::from(selection.fitted().clone());
+                assert!(fitted.save().is_err());
             }
         }
 
         #[test]
         fn formulas_saved_by_another_version_are_rejected() {
-            let saved = fit_many(&["y ~ x"], &data()).save().unwrap();
+            let saved = fit_many(&["y ~ x"], &data()).fitted().save().unwrap();
             let version = rmp_serde::to_vec(VERSION).unwrap();
             let mut other = rmp_serde::to_vec("0.0.0").unwrap();
             other.extend(saved.strip_prefix(version.as_slice()).unwrap());
-            assert!(BuiltFormulas::restore(&other).is_err());
+            assert!(FittedFormulas::restore(&other).is_err());
         }
 
         #[test]
         fn damaged_bytes_are_rejected() {
             let saved = fit_many(&["y ~ poly(x, 2) + C(year) | firm"], &data())
+                .fitted()
                 .save()
                 .unwrap();
             for length in 0..saved.len() {
                 let truncated = &saved[..length];
-                assert!(BuiltFormulas::restore(truncated).is_err(), "{length}");
+                assert!(FittedFormulas::restore(truncated).is_err(), "{length}");
             }
             let extended = [saved.as_slice(), &[0]].concat();
-            assert!(BuiltFormulas::restore(&extended).is_err());
+            assert!(FittedFormulas::restore(&extended).is_err());
 
             let mut unparsable = saved;
             let tilde = unparsable.iter().position(|&byte| byte == b'~').unwrap();
             unparsable[tilde] = b'(';
-            assert!(BuiltFormulas::restore(&unparsable).is_err());
+            assert!(FittedFormulas::restore(&unparsable).is_err());
         }
     }
 
@@ -943,7 +939,7 @@ mod tests {
                 model.select(&[Role::Independent]).unwrap(),
                 model.select_terms("x", Role::Independent).unwrap(),
             ] {
-                let models = BuiltFormulas::from(selection);
+                let models = FittedFormulas::from(selection.fitted().clone());
                 assert!(models.get_by_str("y ~ x").unwrap().is_some());
             }
         }
