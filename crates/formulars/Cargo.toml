@@ -4,7 +4,7 @@ version.workspace = true
 edition = "2024"
 
 [dependencies]
-polars = { version = "0.55.2", default-features = false, features = ["lazy", "log", "fmt", "is_in", "dtype-full", "serde"] }
+polars = { version = "0.55.2", default-features = false, features = ["lazy", "log", "fmt", "is_in", "dtype-full", "serde", "timezones"] }
 polars-arrow = { version = "0.55.2", default-features = false }
 rmp-serde = "1"
 serde = { version = "1", features = ["derive"] }
