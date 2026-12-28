@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 
 use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey};
-pub use crate::transform::integer::IntegerEncodingState;
+pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
 use crate::transform::state::ExportState;
 use polars::error::PolarsError;

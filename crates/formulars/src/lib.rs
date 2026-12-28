@@ -6,7 +6,7 @@ mod selection;
 mod transform;
 
 pub use self::formula::{
-    ComponentKey, Factor, FactorContribution, FittedFixedEffect, FittedTerm, FixedEffect, Formula,
+    BuiltFixedEffect, ComponentKey, Factor, FactorContribution, FittedTerm, FixedEffect, Formula,
     FormulaColumn, Formulas, Role, Term, TransformCall, ValidationError,
 };
 pub use model::{
@@ -14,6 +14,4 @@ pub use model::{
 };
 pub use parse::{parse, parse_many};
 pub use selection::ColumnSelection;
-pub use transform::{
-    ArgumentCount, IntegerEncodingState, ParameterValue, StateValue, TransformError, TransformState,
-};
+pub use transform::{ArgumentCount, ParameterValue, StateValue, TransformError, TransformState};

@@ -16,7 +16,8 @@ pub(super) const CODE_COLUMN: &str = "__code";
 
 /// Numbers the distinct tuples of values in `frame`
 ///
-/// The result has one row per tuple: `frame`'s columns, and the tuple's code in `CODE_COLUMN`.
+/// The result has one row per tuple, in the order of the codes: `frame`'s columns, and the tuple's
+/// code in `CODE_COLUMN`.
 /// Tuples containing a null or NaN are omitted.
 pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<DataFrame> {
     let tuples = if let [input] = frame.columns()

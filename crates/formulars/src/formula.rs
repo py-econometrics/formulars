@@ -6,8 +6,8 @@ use crate::parse::{
 use crate::selection::ColumnSelection;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
-    IntegerEncodingDefinition, IntegerEncodingState, InteractionDefinition, ParameterValue,
-    Transform, TransformError, validate_numeric_field,
+    IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
+    validate_numeric_field,
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
@@ -110,19 +110,19 @@ impl Definition<VariableState> for VariableDefinition {
 }
 
 #[derive(Clone, Debug)]
-pub struct FixedEffect<'a> {
-    pub(crate) group: &'a [Arc<Factor>],
-    pub(crate) loadings: &'a [Arc<Factor>],
+pub struct FixedEffect {
+    pub(crate) group: Vec<Arc<Factor>>,
+    pub(crate) loadings: Vec<Arc<Factor>>,
     pub(crate) intercept: bool,
 }
 
-impl FixedEffect<'_> {
+impl FixedEffect {
     pub fn group(&self) -> &[Arc<Factor>] {
-        self.group
+        &self.group
     }
 
     pub fn loadings(&self) -> &[Arc<Factor>] {
-        self.loadings
+        &self.loadings
     }
 
     pub fn intercept(&self) -> bool {
@@ -156,44 +156,38 @@ impl FixedEffect<'_> {
     }
 }
 
-/// A fitted fixed effect with observation codes, evaluated loadings, and encoding
+/// A built fixed effect with observation codes, evaluated loadings, and fitted levels
 #[derive(Clone, Debug)]
-pub struct FittedFixedEffect {
-    term: Term,
-    encoding: IntegerEncodingState,
+pub struct BuiltFixedEffect {
+    effect: FixedEffect,
+    levels: DataFrame,
     codes: Column,
     loadings: DataFrame,
 }
 
-impl FittedFixedEffect {
+impl BuiltFixedEffect {
     pub(crate) fn new(term: &Term, data: &[Column]) -> Option<Self> {
         let grouped = term.as_factor()?.call()?;
         let encoder = grouped.inputs().next()?.call()?;
         let Transform::F(integer) = encoder.transform else {
             return None;
         };
-        let encoding = integer.state()?.clone();
+        let levels = integer.state()?.levels();
 
         let (codes, loadings) = data.split_first()?;
         let loadings = DataFrame::new(codes.len(), loadings.to_vec())
             .expect("the columns of a built term have the same height and unique names");
 
         Some(Self {
-            term: term.clone(),
-            encoding,
+            effect: term.as_fixed_effect()?,
+            levels,
             codes: codes.clone(),
             loadings,
         })
     }
 
-    pub fn term(&self) -> &Term {
-        &self.term
-    }
-
-    pub fn effect(&self) -> FixedEffect<'_> {
-        self.term
-            .as_fixed_effect()
-            .expect("a fitted fixed effect is built from a fixed-effect term")
+    pub fn effect(&self) -> &FixedEffect {
+        &self.effect
     }
 
     pub fn codes(&self) -> &Column {
@@ -205,15 +199,16 @@ impl FittedFixedEffect {
     }
 
     pub fn intercept(&self) -> bool {
-        self.effect().intercept
+        self.effect.intercept
     }
 
-    pub fn encoding(&self) -> &IntegerEncodingState {
-        &self.encoding
+    /// The fitted levels. The code of a level is its row index in this frame
+    pub fn levels(&self) -> &DataFrame {
+        &self.levels
     }
 
     pub fn render(&self) -> String {
-        self.effect().render()
+        self.effect.render()
     }
 }
 
@@ -636,7 +631,7 @@ impl Term {
         })
     }
 
-    pub fn as_fixed_effect(&self) -> Option<FixedEffect<'_>> {
+    pub fn as_fixed_effect(&self) -> Option<FixedEffect> {
         // A fixed-effect is defined by the composition of internal transforms G(F(...))
         let FactorKind::Call {
             transform: Transform::G(grouped),
@@ -657,8 +652,8 @@ impl Term {
         };
 
         Some(FixedEffect {
-            group,
-            loadings,
+            group: group.clone(),
+            loadings: loadings.to_vec(),
             intercept: grouped.intercept(),
         })
     }
@@ -672,7 +667,7 @@ impl Term {
             (Some(effect), Some(other)) if effect.group == other.group => {
                 let loadings = effect.loadings.iter().chain(other.loadings.iter());
                 Some(Self::fixed_effect(
-                    effect.group.to_vec(),
+                    effect.group,
                     collect_unique(loadings.cloned()),
                     effect.intercept || other.intercept,
                 ))
@@ -973,7 +968,7 @@ impl Formula {
             .map_or(&[], |expression| &expression.children)
     }
 
-    pub fn fixed_effects(&self) -> impl Iterator<Item = FixedEffect<'_>> {
+    pub fn fixed_effects(&self) -> impl Iterator<Item = FixedEffect> {
         self.terms(Role::FixedEffect)
             .iter()
             .filter_map(Term::as_fixed_effect)
@@ -1075,7 +1070,10 @@ impl std::fmt::Display for Formula {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let dependent = &self.expressions[&Role::Dependent];
         let independent = &self.expressions[&Role::Independent];
-        let fixed_effects = &self.expressions[&Role::FixedEffect];
+        let fixed_effects = self
+            .fixed_effects()
+            .map(|effect| effect.render())
+            .collect::<Vec<_>>();
 
         // A formula without a response is written as its right-hand side
         if !dependent.is_empty() {
@@ -1090,11 +1088,7 @@ impl std::fmt::Display for Formula {
         }
 
         if !fixed_effects.is_empty() {
-            write!(
-                f,
-                " {PIPE_SEPARATOR} {}",
-                render_fixed_effects(fixed_effects)
-            )?;
+            write!(f, " {PIPE_SEPARATOR} {}", fixed_effects.join(" + "))?;
         }
 
         Ok(())
@@ -1795,19 +1789,6 @@ pub(crate) fn encode_fixed_effects(
             .map(|term| Term::fixed_effect(term.factors().to_vec(), loadings.clone(), intercept)),
         expression.children,
     )
-}
-
-fn render_fixed_effects(expression: &Expression) -> String {
-    expression
-        .terms
-        .iter()
-        .map(|term| {
-            term.as_fixed_effect()
-                .expect("fixed-effect terms use G with an encoded group and optional loadings")
-                .render()
-        })
-        .collect::<Vec<_>>()
-        .join(" + ")
 }
 
 impl std::fmt::Display for ValidationError {

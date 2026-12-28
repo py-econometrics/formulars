@@ -113,14 +113,13 @@ def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
         assert value.intercept is False
 
 
-def test_fitted_fixed_effects_expose_codes_loadings_and_encoding(data):
+def test_built_fixed_effects_expose_codes_loadings_and_levels(data):
     model = formulars.parse("y ~ 1 | firm[[x]]").fit(data)[0]
     (effect,) = model.fixed_effects
     assert effect.codes.to_list() == [0, 1, 0]
     assert effect.intercept is False
     assert [loading.to_list() for loading in effect.loadings] == [[4.0, 5.0, 6.0]]
-    assert effect.encoding.codes["code"].to_list() == [0, 1]
-    assert effect.encoding.levels["firm"].to_list() == ["a", "b"]
+    assert effect.levels["firm"].to_list() == ["a", "b"]
     assert names(effect.effect.group) == ["firm"]
 
 
@@ -226,8 +225,8 @@ def test_state_maps_names_to_frames(data):
     assert encoder is not None
     state = encoder.state
     assert state is not None
-    assert len(state) == 2
-    assert set(state) == {"codes", "levels"}
+    assert len(state) == 1
+    assert set(state) == {"levels"}
     levels = state["levels"]
     assert isinstance(levels, polars.DataFrame)
     assert_frame_equal(levels, polars.DataFrame({"firm": ["a", "b"]}))
@@ -245,20 +244,18 @@ def test_state_of_a_function_is_empty(data):
 
 def test_changing_a_returned_object_leaves_the_model_unchanged(data):
     model = formulars.parse("y ~ C(firm, omit='a') | z").fit(data)[0]
-    encoding = model.fixed_effects[0].encoding
+    effect = model.fixed_effects[0]
     column = model.fitted.columns(Role.Independent)[0]
     call = column.contributions[0].factor.call
     assert call is not None
 
     model.design().drop_in_place("y")
-    encoding.codes.drop_in_place("code")
-    encoding.levels.drop_in_place("z")
+    effect.levels.drop_in_place("z")
     model.design()[column.name][0] = True
     call.parameters.clear()
 
     assert "y" in model.design().columns
-    assert encoding.codes.columns == ["code"]
-    assert encoding.levels.columns == ["z"]
+    assert effect.levels.columns == ["z"]
     assert model.design()[column.name].to_list() == [False, True, False]
     assert call.parameters == {"omit": "a"}
 
