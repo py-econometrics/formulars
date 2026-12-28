@@ -363,9 +363,9 @@ mod tests {
     #[test]
     fn fixed_effects_do_not_affect_child_formulas() {
         let model = fit("y ~ x + [y ~ C(a)] | a", ColumnSelection::FullRank);
-        let child = model.children(Role::Independent).iter().next().unwrap();
+        let children = model.children(Role::Independent);
         assert_eq!(
-            columns(child, Role::Independent),
+            columns(children.iter().next().unwrap(), Role::Independent),
             ["1", "C(a)[`q`]", "C(a)[`r`]"]
         );
     }
