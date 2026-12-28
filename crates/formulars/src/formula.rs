@@ -6,8 +6,8 @@ use crate::parse::{
 use crate::selection::ColumnSelection;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
-    IntegerEncodingDefinition, IntegerEncodingState, InteractionDefinition, ParameterValue,
-    Transform, TransformError, validate_numeric_field,
+    IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
+    validate_numeric_field,
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
@@ -156,11 +156,11 @@ impl FixedEffect {
     }
 }
 
-/// A built fixed effect with observation codes, evaluated loadings, and encoding
+/// A built fixed effect with observation codes, evaluated loadings, and fitted levels
 #[derive(Clone, Debug)]
 pub struct BuiltFixedEffect {
     effect: FixedEffect,
-    encoding: IntegerEncodingState,
+    levels: DataFrame,
     codes: Column,
     loadings: DataFrame,
 }
@@ -172,7 +172,7 @@ impl BuiltFixedEffect {
         let Transform::F(integer) = encoder.transform else {
             return None;
         };
-        let encoding = integer.state()?.clone();
+        let levels = integer.state()?.levels();
 
         let (codes, loadings) = data.split_first()?;
         let loadings = DataFrame::new(codes.len(), loadings.to_vec())
@@ -180,7 +180,7 @@ impl BuiltFixedEffect {
 
         Some(Self {
             effect: term.as_fixed_effect()?,
-            encoding,
+            levels,
             codes: codes.clone(),
             loadings,
         })
@@ -202,8 +202,9 @@ impl BuiltFixedEffect {
         self.effect.intercept
     }
 
-    pub fn encoding(&self) -> &IntegerEncodingState {
-        &self.encoding
+    /// The fitted levels. The code of a level is its row index in this frame
+    pub fn levels(&self) -> &DataFrame {
+        &self.levels
     }
 
     pub fn render(&self) -> String {

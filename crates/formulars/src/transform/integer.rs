@@ -3,7 +3,7 @@ use super::{ArgumentCount, StateValue, TransformDefinition, TransformError};
 use crate::TransformState;
 use crate::fit::Definition;
 
-use crate::transform::codes::{CODE_COLUMN, map_codes, tuple_codes};
+use crate::transform::codes::{map_codes, tuple_codes};
 use crate::transform::state::ExportState;
 use polars::prelude::{DataFrame, Field, PlSmallStr};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct IntegerEncodingDefinition;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct IntegerEncodingState {
+pub(crate) struct IntegerEncodingState {
     fields: Vec<Field>,
     /// The levels, one column per input, and their codes in `CODE_COLUMN`
     mapping: DataFrame,
@@ -78,20 +78,8 @@ impl Definition<IntegerEncodingState> for IntegerEncodingDefinition {
 }
 
 impl IntegerEncodingState {
-    pub fn fields(&self) -> &[Field] {
-        &self.fields
-    }
-
-    pub fn codes(&self) -> DataFrame {
-        self.mapping
-            .column(CODE_COLUMN)
-            .expect("fitted mapping contains its code column")
-            .clone()
-            .with_name("code".into())
-            .into_frame()
-    }
-
-    pub fn levels(&self) -> DataFrame {
+    /// The fitted levels. The code of a level is its row index in this frame
+    pub(crate) fn levels(&self) -> DataFrame {
         let mut levels = self
             .mapping
             .select((0..self.fields.len()).map(argument_column_name))
@@ -113,10 +101,7 @@ impl IntegerEncodingState {
 
 impl ExportState for IntegerEncodingState {
     fn export_state(&self) -> TransformState {
-        TransformState::new([
-            ("codes".into(), StateValue::DataFrame(self.codes())),
-            ("levels".into(), StateValue::DataFrame(self.levels())),
-        ])
+        TransformState::new([("levels".into(), StateValue::DataFrame(self.levels()))])
     }
 }
 
@@ -221,7 +206,7 @@ mod tests {
         .unwrap();
         let models = fit("x:z:t", &data);
         assert_eq!(codes(&models), [Some(0), None, None, None]);
-        assert_eq!(effect(&models).encoding().levels().height(), 1);
+        assert_eq!(effect(&models).levels().height(), 1);
     }
 
     #[test]
@@ -252,18 +237,17 @@ mod tests {
     }
 
     #[test]
-    fn encodings_expose_the_levels_of_each_code() {
+    fn levels_are_in_the_order_of_their_codes() {
         for dtype in dtypes(["a", "b"]) {
             let f = Column::new("f".into(), [Some("b"), Some("a"), None]);
             let mut data = f.cast(&dtype).unwrap().into_frame();
             data.with_column(Column::new("t".into(), [1, 1, 1]))
                 .unwrap();
             for columns in [&["f"][..], &["f", "t"]] {
-                let effect = effect(&fit(&columns.join(":"), &data));
+                let models = fit(&columns.join(":"), &data);
                 let levels = data.select(columns.iter().copied()).unwrap().head(Some(2));
-                assert_eq!(effect.encoding().levels(), levels, "{dtype}");
-                let codes = df!("code" => [0_u32, 1]).unwrap();
-                assert_eq!(effect.encoding().codes(), codes, "{dtype}");
+                assert_eq!(effect(&models).levels(), &levels, "{dtype}");
+                assert_eq!(codes(&models), [Some(0), Some(1), None], "{dtype}");
             }
         }
     }

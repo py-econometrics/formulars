@@ -12,8 +12,8 @@ mod _formulars {
     #[pymodule_export]
     use super::{
         BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFormula,
-        FittedFormulas, FittedTerm, FixedEffect, FixedEffectEncoding, Formula, FormulaColumn,
-        Formulas, Role, Term, TransformCall, TransformState, parse, parse_many,
+        FittedFormulas, FittedTerm, FixedEffect, Formula, FormulaColumn, Formulas, Role, Term,
+        TransformCall, TransformState, parse, parse_many,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -843,38 +843,8 @@ impl BuiltFixedEffect {
     }
 
     #[getter]
-    fn encoding(&self) -> FixedEffectEncoding {
-        FixedEffectEncoding {
-            inner: self.inner.encoding().clone(),
-        }
-    }
-}
-
-#[pyclass(frozen, skip_from_py_object, module = "formulars")]
-#[derive(Clone, Debug)]
-struct FixedEffectEncoding {
-    inner: formulars::IntegerEncodingState,
-}
-
-#[pymethods]
-impl FixedEffectEncoding {
-    fn __repr__(&self) -> String {
-        self.inner
-            .fields()
-            .iter()
-            .map(|field| field.name().as_str())
-            .collect::<Vec<_>>()
-            .join(":")
-    }
-
-    #[getter]
-    fn codes(&self) -> PyDataFrame {
-        PyDataFrame(self.inner.codes())
-    }
-
-    #[getter]
     fn levels(&self) -> PyDataFrame {
-        PyDataFrame(self.inner.levels())
+        PyDataFrame(self.inner.levels().clone())
     }
 }
 
