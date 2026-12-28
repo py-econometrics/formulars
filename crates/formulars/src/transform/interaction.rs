@@ -17,34 +17,26 @@ pub(crate) struct InteractionDefinition;
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum InteractionState {
     Categorical {
-        /// The number of codes of the left and of the right argument
-        counts: [u32; 2],
-        /// The observed joint codes `left * counts[1] + right`. Combinations in which both codes
-        /// are kept come first, then those in which either code is omitted
-        observed: Vec<u64>,
-        /// The number of observed combinations whose codes are both kept
-        kept: u32,
+        /// The observed pairs of a left and a right code that are both kept
+        kept: Vec<(u32, u32)>,
+        /// The observed pairs in which either code is omitted
+        omitted: Vec<(u32, u32)>,
     },
-    Mixed {
-        /// The number of columns of the left and of the right argument
-        widths: [usize; 2],
-    },
+    Mixed,
 }
 
 impl InteractionState {
     /// The observed pairs of an item of `left` and an item of `right`
     pub(crate) fn pairs<'a, T>(&self, left: &'a [T], right: &'a [T]) -> Vec<(&'a T, &'a T)> {
         match self {
-            Self::Categorical {
-                counts, observed, ..
-            } => observed
+            Self::Categorical { kept, omitted } => kept
                 .iter()
-                .map(|&joint| {
-                    let (left_code, right_code) = decode_joint_code(joint, u64::from(counts[1]));
+                .chain(omitted)
+                .map(|&(left_code, right_code)| {
                     (&left[left_code as usize], &right[right_code as usize])
                 })
                 .collect(),
-            Self::Mixed { .. } => left
+            Self::Mixed => left
                 .iter()
                 .flat_map(|left| right.iter().map(move |right| (left, right)))
                 .collect(),
@@ -93,7 +85,7 @@ fn code_array(codes: &Codes) -> PolarsResult<PrimitiveArray<u32>> {
     Ok(codes.downcast_as_array().clone())
 }
 
-fn observed_joint_codes(left: &Codes, right: &Codes) -> PolarsResult<Vec<u64>> {
+fn observed_pairs(left: &Codes, right: &Codes) -> PolarsResult<Vec<(u32, u32)>> {
     let right_count = right.count() as usize;
     let mut seen = vec![false; left.count() as usize * right_count];
     let [left, right] = [code_array(left)?, code_array(right)?];
@@ -108,7 +100,8 @@ fn observed_joint_codes(left: &Codes, right: &Codes) -> PolarsResult<Vec<u64>> {
     Ok(seen
         .iter()
         .enumerate()
-        .filter_map(|(joint, &seen)| seen.then_some(joint as u64))
+        .filter(|&(_, &seen)| seen)
+        .map(|(joint, _)| ((joint / right_count) as u32, (joint % right_count) as u32))
         .collect())
 }
 
@@ -116,16 +109,16 @@ fn observed_joint_codes(left: &Codes, right: &Codes) -> PolarsResult<Vec<u64>> {
 fn combination_codes(
     left: &Codes,
     right: &Codes,
-    observed: &[u64],
-    kept: u32,
+    kept: &[(u32, u32)],
+    omitted: &[(u32, u32)],
 ) -> PolarsResult<Codes> {
     const UNOBSERVED: u32 = u32::MAX;
     let right_count = u64::from(right.count());
     let joint_count = u64::from(left.count()) * right_count;
-    // The position in `observed` of each joint code
+    // The code of each observed joint code
     let mut table = vec![UNOBSERVED; joint_count as usize];
-    for (code, &joint) in observed.iter().enumerate() {
-        table[joint as usize] = code as u32;
+    for (code, &(left, right)) in kept.iter().chain(omitted).enumerate() {
+        table[(u64::from(left) * right_count + u64::from(right)) as usize] = code as u32;
     }
     let [left, right] = [code_array(left)?, code_array(right)?];
     let values = left
@@ -146,33 +139,19 @@ fn combination_codes(
     let array = PrimitiveArray::new(ArrowDataType::UInt32, values.into(), validity);
     Ok(Codes {
         codes: UInt32Chunked::with_chunk(CODE_COLUMN.into(), array).into_column(),
-        kept,
-        count: observed.len() as u32,
+        kept: kept.len() as u32,
+        count: (kept.len() + omitted.len()) as u32,
     })
-}
-
-/// Decode the code of a combination into its left and right code
-fn decode_joint_code(joint: u64, right_count: u64) -> (u64, u64) {
-    (joint / right_count, joint % right_count)
 }
 
 fn fit_combinations(left: &Codes, right: &Codes) -> Result<InteractionState, TransformError> {
-    let observed = observed_joint_codes(left, right)?;
+    let observed = observed_pairs(left, right)?;
     // Partition into combinations of codes that are kept by both the left and the right side
-    let right_count = u64::from(right.count());
-    let is_kept = |joint: &u64| {
-        let (left_code, right_code) = (joint / right_count, joint % right_count);
-        left_code < u64::from(left.kept()) && right_code < u64::from(right.kept())
+    let is_kept = |&(left_code, right_code): &(u32, u32)| {
+        left_code < left.kept() && right_code < right.kept()
     };
-    let (mut kept, omitted): (Vec<_>, Vec<_>) = observed.into_iter().partition(is_kept);
-    let kept_count = kept.len() as u32;
-    kept.extend(omitted);
-
-    Ok(InteractionState::Categorical {
-        counts: [left.count(), right.count()],
-        observed: kept,
-        kept: kept_count,
-    })
+    let (kept, omitted) = observed.into_iter().partition(is_kept);
+    Ok(InteractionState::Categorical { kept, omitted })
 }
 
 impl TransformDefinition for InteractionDefinition {
@@ -199,10 +178,9 @@ impl Definition<InteractionState> for InteractionDefinition {
 
     fn fit(&self, inputs: &[FactorData]) -> Result<InteractionState, TransformError> {
         let [left, right] = arguments(inputs)?;
-        let widths = [left.width(), right.width()];
         match (left.codes(), right.codes()) {
             (Some(left), Some(right)) => fit_combinations(left, right),
-            _ => Ok(InteractionState::Mixed { widths }),
+            _ => Ok(InteractionState::Mixed),
         }
     }
 
@@ -212,28 +190,16 @@ impl Definition<InteractionState> for InteractionDefinition {
         inputs: &[FactorData],
     ) -> Result<Self::Output, TransformError> {
         let [left, right] = arguments(inputs)?;
-        let counts = [left.codes(), right.codes()].map(|codes| codes.map(Codes::count));
-        let widths = [left.width(), right.width()];
-        let unchanged = match state {
-            InteractionState::Categorical { counts: fitted, .. } => counts == fitted.map(Some),
-            InteractionState::Mixed { widths: fitted } => {
-                counts.contains(&None) && widths == *fitted
-            }
-        };
-        assert!(
-            unchanged,
-            "an interaction's arguments have the codes and columns they had when fitting",
-        );
         match state {
-            InteractionState::Categorical { observed, kept, .. } => {
+            InteractionState::Categorical { kept, omitted } => {
                 let [left_codes, right_codes] = [left, right].map(|argument| {
                     argument
                         .codes()
                         .expect("the arguments of a categorical interaction have codes")
                 });
-                Ok(combination_codes(left_codes, right_codes, observed, *kept)?.into())
+                Ok(combination_codes(left_codes, right_codes, kept, omitted)?.into())
             }
-            InteractionState::Mixed { .. } => match left.codes() {
+            InteractionState::Mixed => match left.codes() {
                 // The categorical part of a term is the left argument
                 Some(codes) => {
                     let values = right.values().iter();
