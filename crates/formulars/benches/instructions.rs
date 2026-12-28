@@ -58,6 +58,13 @@ fn prepare_parse_and_fit(formula: &'static str) -> Run {
     // Callgrind only counts the thread that runs the benchmark, so Polars has to stay on it
     ALLOW_RAYON_THREADS.set(false);
     let data = sample_data(ROWS).unwrap();
+    // The first run also initialises Polars, which isn't part of the workload
+    drop(
+        parse(formula)
+            .unwrap()
+            .fit(&data, ColumnSelection::FullRank)
+            .unwrap(),
+    );
     Box::new(move || {
         let fitted = parse(black_box(formula))
             .unwrap()
@@ -75,6 +82,7 @@ fn prepare_transform(formula: &'static str) -> Run {
         .unwrap()
         .fit(&data, ColumnSelection::FullRank)
         .unwrap();
+    drop(fitted.transform(&data).unwrap());
     Box::new(move || {
         let transformed = black_box(&fitted).transform(black_box(&data)).unwrap();
         forget(black_box((transformed, fitted, data)));

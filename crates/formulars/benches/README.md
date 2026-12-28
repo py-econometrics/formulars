@@ -23,8 +23,8 @@ cargo bench --locked --bench instructions -- --baseline=base
 ```
 
 Callgrind only counts the thread that runs the benchmark. The setup therefore tells
-Polars not to use its thread pool. Creating the data, fitting the model for `transform`
-and dropping the results aren't counted.
+Polars not to use its thread pool. Creating the data, fitting the model for `transform`,
+one warm-up run and dropping the results aren't counted.
 
 The Benchmarks workflow compares each pull request's merge commit with its exact base
 (the merge commit's first parent) and fails if a workload needs over 10% more
