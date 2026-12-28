@@ -142,7 +142,7 @@ impl Formulas {
         Ok(Formula { inner })
     }
 
-    #[pyo3(signature = (data, full_rank = true))]
+    #[pyo3(signature = (data, *, full_rank = true))]
     fn fit(
         &self,
         py: Python<'_>,
@@ -761,7 +761,6 @@ impl FittedTerm {
 #[pyclass(frozen, module = "formulars")]
 struct FormulaColumn {
     name: String,
-    term: formulars::Term,
     contributions: Vec<FactorContribution>,
 }
 
@@ -769,7 +768,6 @@ impl From<formulars::FormulaColumn<'_>> for FormulaColumn {
     fn from(column: formulars::FormulaColumn<'_>) -> Self {
         Self {
             name: column.name().to_owned(),
-            term: column.term().clone(),
             contributions: column
                 .contributions()
                 .map(|contribution| FactorContribution {
@@ -857,11 +855,6 @@ impl FormulaColumn {
     #[getter]
     fn name(&self) -> &str {
         &self.name
-    }
-
-    #[getter]
-    fn term<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        factors_to_python(py, self.term.factors())
     }
 
     #[getter]

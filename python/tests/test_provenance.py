@@ -83,7 +83,7 @@ def test_loading_keys_are_tuples(data):
     assert keys == ["group", ("loading", 1)]
 
 
-def test_columns_expose_their_name_term_and_contributions(data):
+def test_columns_expose_their_name_and_contributions(data):
     model = formulars.parse("y ~ C(g):x - 1").fit(data)[0]
     (term,) = model.fitted.terms(role=Role.Independent)
     for columns in (term.columns, model.fitted.columns(role=Role.Independent)):
@@ -91,7 +91,6 @@ def test_columns_expose_their_name_term_and_contributions(data):
         column = columns[0]
         assert column.name == "C(g)[`a`]:x"
         assert model.design()[column.name].to_list() == [2.0, 0.0, 0.0]
-        assert [factor.column for factor in column.term] == [None, "x"]
         contributions = column.contributions
         assert [entry.factor.column for entry in contributions] == [None, "x"]
         assert [entry.key for entry in contributions] == ["a", None]
