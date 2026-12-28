@@ -36,8 +36,8 @@ const PRIME: u64 = (1 << 61) - 1;
 /// A product of indicators of the levels of different variables and a monomial in the unknowns
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Generator {
-    /// The level of each variable that has an indicator
-    levels: BTreeMap<usize, usize>,
+    /// The (variable, level) pair of each indicator, sorted by variable
+    levels: Vec<(usize, usize)>,
     /// The unknowns of the monomial, sorted and with repeats
     unknowns: Vec<usize>,
 }
@@ -46,9 +46,12 @@ impl Generator {
     /// The product of `self` and `other`, or `None` if it is zero
     fn product(&self, other: &Self) -> Option<Self> {
         let mut levels = self.levels.clone();
-        for (&variable, &level) in &other.levels {
-            if *levels.entry(variable).or_insert(level) != level {
-                return None;
+        for &(variable, level) in &other.levels {
+            match levels.binary_search_by_key(&variable, |&(variable, _)| variable) {
+                Err(position) => levels.insert(position, (variable, level)),
+                // No row has two different levels of the same variable
+                Ok(position) if levels[position].1 != level => return None,
+                Ok(_) => {}
             }
         }
         let mut unknowns = [self.unknowns.as_slice(), other.unknowns.as_slice()].concat();
@@ -59,12 +62,12 @@ impl Generator {
     /// The products of the unknowns and any of the indicators
     fn subproducts(&self) -> Vec<Self> {
         let mut products = vec![Self {
-            levels: BTreeMap::new(),
+            levels: Vec::new(),
             unknowns: self.unknowns.clone(),
         }];
-        for (&variable, &level) in &self.levels {
+        for &level in &self.levels {
             for mut product in products.clone() {
-                product.levels.insert(variable, level);
+                product.levels.push(level);
                 products.push(product);
             }
         }
@@ -90,7 +93,7 @@ impl Function {
     /// The function that is 1 at the distinct levels `held` of `variable` and 0 at its other levels
     pub(super) fn levels(variable: usize, held: &[usize]) -> Self {
         let indicator = |&level| Generator {
-            levels: BTreeMap::from([(variable, level)]),
+            levels: vec![(variable, level)],
             unknowns: Vec::new(),
         };
         Self {
@@ -101,7 +104,7 @@ impl Function {
     /// The function that is the unknown `unknown`
     pub(super) fn unknown(unknown: usize) -> Self {
         let generator = Generator {
-            levels: BTreeMap::new(),
+            levels: Vec::new(),
             unknowns: vec![unknown],
         };
         Self {
@@ -186,8 +189,8 @@ impl Absorbed {
         absorbs_unknowns
             && generator
                 .levels
-                .keys()
-                .all(|variable| self.variables.contains(variable))
+                .iter()
+                .all(|(variable, _)| self.variables.contains(variable))
     }
 }
 

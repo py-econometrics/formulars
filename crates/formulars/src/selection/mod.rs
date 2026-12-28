@@ -6,7 +6,7 @@ use polars::prelude::PlSmallStr;
 use serde::{Deserialize, Serialize};
 
 use crate::formula::{ColumnMetadata, ComponentKey, Factor, FittedTerm, FixedEffect};
-use crate::selection::rank::{Absorbed, Function, greedy_basis, relations};
+use crate::selection::rank::{Absorbed, Function, greedy_basis};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ColumnSelection {
@@ -35,29 +35,19 @@ impl ColumnSelection {
 
 fn full_rank(terms: &[FittedTerm], fixed_effects: &[FixedEffect]) -> BTreeSet<PlSmallStr> {
     let mut variables = Variables::default();
-    let relations = terms
-        .iter()
-        .flat_map(|term| {
-            let columns = term.all_columns().iter();
-            let functions = columns.map(|metadata| variables.function(metadata));
-            relations(&functions.collect::<Vec<_>>())
-        })
-        .collect::<Vec<_>>();
-    let mut candidates = terms
-        .iter()
-        .flat_map(FittedTerm::selected_columns)
-        .enumerate()
-        .map(|(position, (term, metadata))| {
-            let priority = (
-                term.factors().len(),
-                term.render(),
-                reference_levels(metadata),
-                position,
-            );
-            (priority, &metadata.name, variables.function(metadata))
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_unstable_by(|(left, ..), (right, ..)| left.cmp(right));
+    let mut relations = Vec::new();
+    let mut candidates = Vec::new();
+    for (index, term) in terms.iter().enumerate() {
+        let columns = term.all_columns().iter();
+        let functions = columns.map(|metadata| variables.function(metadata));
+        relations.extend(rank::relations(&functions.collect::<Vec<_>>()));
+        for (term, metadata) in term.selected_columns() {
+            let priority = (term.factors().len(), index, reference_levels(metadata));
+            candidates.push((priority, &metadata.name, variables.function(metadata)));
+        }
+    }
+    // Columns with the same priority stay in order
+    candidates.sort_by_key(|&(priority, ..)| priority);
     let absorbed = fixed_effects
         .iter()
         .map(|effect| variables.absorbed(effect))
@@ -259,7 +249,7 @@ mod tests {
         for (source, expected) in [
             (
                 "y ~ C(a, ref='q') + C(a, ref='p')",
-                ["1", "C(a, ref='p')[`q`]", "C(a, ref='p')[`r`]"],
+                ["1", "C(a, ref='q')[`p`]", "C(a, ref='q')[`r`]"],
             ),
             (
                 "y ~ C(a, ref='p') + C(a, ref='q') - 1",
