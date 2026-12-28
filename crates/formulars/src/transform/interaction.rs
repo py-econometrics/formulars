@@ -318,7 +318,7 @@ mod tests {
         let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
         let models = models.fit(training, ColumnSelection::All).unwrap();
         let models = models.transform(input).unwrap();
-        models.iter().next().unwrap().frame().unwrap()
+        models.iter().next().unwrap().design().unwrap()
     }
 
     #[test]

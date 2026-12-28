@@ -276,7 +276,7 @@ mod tests {
         let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
         let models = models.fit(training, ColumnSelection::All).unwrap();
         let models = models.transform(input).unwrap();
-        let frame = models.iter().next().unwrap().frame().unwrap();
+        let frame = models.iter().next().unwrap().design().unwrap();
         let columns = frame.columns().iter();
         columns
             .map(|column| column.bool().unwrap().iter().collect())
@@ -303,7 +303,7 @@ mod tests {
         let models = crate::parse("0 ~ C(x)").unwrap();
         let models = models.fit(&data, ColumnSelection::FullRank).unwrap();
         assert_eq!(
-            models.iter().next().unwrap().frame().unwrap(),
+            models.iter().next().unwrap().design().unwrap(),
             df!(
                 "1" => [1.0; 3],
                 "C(x)[`b`]" => [false, true, false],

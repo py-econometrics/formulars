@@ -25,12 +25,12 @@ fit = fits[0]  # Integer indexing follows expansion order
 same_fit = fits[fit.formula]  # Look up a fitted formula by its formula string
 
 # A `BuiltFormula` exposes its data alongside its meaning
-frame = fit.frame()
+frame = fit.design()
 
 # Select specific `Role`s, e.g., dependent variables, independent variables, and fixed effects
-dependent = fit.select(formulars.Role.Dependent).frame()
-independent = fit.select(formulars.Role.Independent).frame()
-fixed_effects = fit.select(formulars.Role.FixedEffect).frame()
+dependent = fit.select(formulars.Role.Dependent).design()
+independent = fit.select(formulars.Role.Independent).design()
+fixed_effects = fit.select(formulars.Role.FixedEffect).design()
 
 # Select terms by their formula strings
 interaction_terms = fit.select_terms(

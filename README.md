@@ -25,15 +25,15 @@ data = polars.DataFrame(
     }
 )
 
-# Parse formula string and construct design matrix from the input data
-design, = formulars.parse("y ~ x + C(category, omit='a')").fit(data)
+# Parse formula string and fit it on the input data
+model, = formulars.parse("y ~ x + C(category, omit='a')").fit(data)
 
 # The "design matrix" represented by the formula string
-design.frame()
+model.design()
 # Select a part of a design matrix by its role
-design.select(formulars.Role.Independent).frame()
+model.select(formulars.Role.Independent).design()
 # Select the data associated with a formula term 
-design.select_terms("C(category, omit='a')", role=formulars.Role.Independent).frame()
+model.select_terms("C(category, omit='a')", role=formulars.Role.Independent).design()
 ```
 
 ## Overview
