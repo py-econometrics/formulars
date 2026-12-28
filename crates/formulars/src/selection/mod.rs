@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use polars::prelude::PlSmallStr;
 use serde::{Deserialize, Serialize};
 
-use crate::formula::{ColumnMetadata, ComponentKey, Factor, FixedEffect, Term};
+use crate::formula::{ColumnMetadata, ComponentKey, Factor, FittedTerm, FixedEffect, Term};
 use crate::selection::rank::{Absorbed, Function, greedy_basis};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,14 +17,19 @@ pub enum ColumnSelection {
 }
 
 impl ColumnSelection {
-    pub(crate) fn select<'a>(
+    pub(crate) fn select(
         &self,
-        columns: impl Iterator<Item = (&'a Term, &'a ColumnMetadata)>,
+        terms: Vec<FittedTerm>,
         fixed_effects: &[FixedEffect],
-    ) -> BTreeSet<PlSmallStr> {
+    ) -> Vec<FittedTerm> {
         match self {
-            Self::All => columns.map(|(_, metadata)| metadata.name.clone()).collect(),
-            Self::FullRank => full_rank(columns, fixed_effects),
+            Self::All => terms,
+            Self::FullRank => {
+                let columns = terms.iter().flat_map(FittedTerm::selected_columns);
+                let kept = full_rank(columns, fixed_effects);
+                let terms = terms.into_iter();
+                terms.map(|term| term.select_columns(&kept)).collect()
+            }
         }
     }
 }
@@ -129,9 +134,9 @@ fn position<T>(items: &mut Vec<T>, item: T, predicate: impl Fn(&T) -> bool) -> u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FittedFormula, Role};
+    use crate::{BuiltFormula, Role};
 
-    fn fit(source: &str, selection: ColumnSelection) -> FittedFormula {
+    fn fit(source: &str, selection: ColumnSelection) -> BuiltFormula {
         let data = polars::df!(
             "y" => [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
             "a" => ["p", "p", "q", "q", "r", "r"],
@@ -144,11 +149,9 @@ mod tests {
         models.iter().next().unwrap().clone()
     }
 
-    fn columns(model: &FittedFormula, role: Role) -> Vec<String> {
-        let columns = model.columns(role).unwrap();
-        columns
-            .map(|column| column.data().name().to_string())
-            .collect()
+    fn columns(model: &BuiltFormula, role: Role) -> Vec<String> {
+        let columns = model.fitted().columns(role).unwrap();
+        columns.map(|column| column.name().to_string()).collect()
     }
 
     fn full_rank(source: &str) -> Vec<String> {
@@ -360,9 +363,9 @@ mod tests {
     #[test]
     fn fixed_effects_do_not_affect_child_formulas() {
         let model = fit("y ~ x + [y ~ C(a)] | a", ColumnSelection::FullRank);
-        let child = model.children(Role::Independent).iter().next().unwrap();
+        let children = model.children(Role::Independent);
         assert_eq!(
-            columns(child, Role::Independent),
+            columns(children.iter().next().unwrap(), Role::Independent),
             ["1", "C(a)[`q`]", "C(a)[`r`]"]
         );
     }

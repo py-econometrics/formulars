@@ -2,6 +2,8 @@ from collections.abc import Sequence
 
 from . import _formulars
 from ._formulars import (
+    BuiltFormula,
+    BuiltFormulas,
     Factor,
     FactorContribution,
     FittedFixedEffect,
@@ -20,6 +22,8 @@ from ._formulars import (
 )
 
 __all__ = [
+    "BuiltFormula",
+    "BuiltFormulas",
     "Factor",
     "FactorContribution",
     "FittedFixedEffect",

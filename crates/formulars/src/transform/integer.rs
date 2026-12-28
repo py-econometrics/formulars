@@ -122,22 +122,22 @@ impl ExportState for IntegerEncodingState {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ColumnSelection, FittedFixedEffect, FittedFormulas, Role};
+    use crate::{BuiltFormulas, ColumnSelection, FittedFixedEffect};
     use polars::prelude::{
         CategoricalPhysical, Categories, Column, DataFrame, DataType, FrozenCategories, df,
     };
 
-    fn fit(source: &str, data: &DataFrame) -> FittedFormulas {
+    fn fit(source: &str, data: &DataFrame) -> BuiltFormulas {
         let models = crate::parse(&format!("0 ~ 0 | {source}")).unwrap();
         models.fit(data, ColumnSelection::All).unwrap()
     }
 
-    fn effect(models: &FittedFormulas) -> FittedFixedEffect {
+    fn effect(models: &BuiltFormulas) -> FittedFixedEffect {
         let model = models.iter().next().unwrap();
-        model.terms(Role::FixedEffect)[0].as_fixed_effect().unwrap()
+        model.fixed_effects().next().unwrap()
     }
 
-    fn codes(models: &FittedFormulas) -> Vec<Option<u32>> {
+    fn codes(models: &BuiltFormulas) -> Vec<Option<u32>> {
         effect(models).codes().u32().unwrap().iter().collect()
     }
 

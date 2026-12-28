@@ -9,7 +9,9 @@ pub use self::formula::{
     ComponentKey, Factor, FactorContribution, FittedFixedEffect, FittedTerm, FixedEffect, Formula,
     FormulaColumn, Formulas, Role, Term, TransformCall, ValidationError,
 };
-pub use model::{FittedFormula, FittedFormulas, ModelError, SelectionError};
+pub use model::{
+    BuiltFormula, BuiltFormulas, FittedFormula, FittedFormulas, ModelError, SelectionError,
+};
 pub use parse::{parse, parse_many};
 pub use selection::ColumnSelection;
 pub use transform::{

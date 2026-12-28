@@ -24,35 +24,36 @@ fits = formulas.fit(data)  # Construct columns and learn transformation state
 fit = fits[0]  # Integer indexing follows expansion order
 same_fit = fits[fit.formula]  # Look up a fitted formula by its formula string
 
-# A `FittedFormula` exposes its data alongside its meaning
-frame = fit.frame()
+# A `BuiltFormula` exposes its data alongside its meaning
+frame = fit.design()
 
 # Select specific `Role`s, e.g., dependent variables, independent variables, and fixed effects
-dependent = fit.select(formulars.Role.Dependent).frame()
-independent = fit.select(formulars.Role.Independent).frame()
-fixed_effects = fit.select(formulars.Role.FixedEffect).frame()
+dependent = fit.select(formulars.Role.Dependent).design()
+independent = fit.select(formulars.Role.Independent).design()
+fixed_effects = fit.select(formulars.Role.FixedEffect).design()
 
 # Select terms by their formula strings
 interaction_terms = fit.select_terms(
     "log(x1)*sqrt(x2)", role=formulars.Role.Independent
 )
 # Select the categorical term in the second formula
-categorical_terms = fits["y ~ C(category, omit='a') | firm + year"].select_terms(
+categorical_terms = fits["y ~ C(category, omit='a') | firm[x1] + year"].select_terms(
     "C(category, omit='a')", role=formulars.Role.Independent
 )
 
 # Inspect metadata of materialized columns
-for term in interaction_terms.terms(role=formulars.Role.Independent):
+for term in interaction_terms.fitted.terms(role=formulars.Role.Independent):
     print("Factors:", term.factors)
-    print("Columns:", [column.data.name for column in term.columns])
+    print("Columns:", [column.name for column in term.columns])
 
-for term in categorical_terms.terms(role=formulars.Role.Independent):
+design = categorical_terms.design()
+for term in categorical_terms.fitted.terms(role=formulars.Role.Independent):
     for factor in term.factors:
         print(factor)
 
     for column in term.columns:
         for contribution in column.contributions:
-            print(contribution.key, column.data)
+            print(contribution.key, design[column.name])
 
 # Select roles before transforming data that has no dependent column.
 predictors = fits.select(roles=[formulars.Role.Independent, formulars.Role.FixedEffect])

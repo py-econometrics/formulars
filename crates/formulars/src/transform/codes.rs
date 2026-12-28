@@ -1,12 +1,13 @@
 use super::TransformError;
 use super::input::output_column_name;
 use polars::prelude::{
-    BooleanChunked, Column, DataFrame, DataType, IntoColumn, IntoLazy, JoinType, MaintainOrderJoin,
-    NULL, NamedFrom, PolarsResult, Scalar, Series, UniqueKeepStrategy, all_horizontal, col,
-    dtype_cols, lit, when,
+    BooleanChunked, Column, DataFrame, DataType, Float64Chunked, IntoColumn, IntoLazy, JoinType,
+    MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series, UniqueKeepStrategy,
+    all_horizontal, col, dtype_cols, lit, when,
 };
 use polars_arrow::array::BooleanArray;
 use polars_arrow::bitmap::MutableBitmap;
+use polars_arrow::compute::utils::combine_validities_and;
 use polars_arrow::datatypes::ArrowDataType;
 use std::collections::BTreeSet;
 
@@ -253,6 +254,34 @@ impl Codes {
         Ok(DataFrame::new(codes.len(), indicators)?)
     }
 
+    pub(crate) fn products(
+        &self,
+        values: &[Column],
+        columns: &BTreeSet<usize>,
+    ) -> Result<DataFrame, TransformError> {
+        let codes = self.codes.as_materialized_series().u32()?.rechunk();
+        let codes = codes.downcast_as_array();
+        let values = values
+            .iter()
+            .map(|column| Ok(column.as_materialized_series().f64()?.rechunk()))
+            .collect::<PolarsResult<Vec<_>>>()?;
+        let products = columns
+            .iter()
+            .map(|&position| {
+                let code = (position / values.len()) as u32;
+                let values = values[position % values.len()].downcast_as_array();
+                let rows = codes.values().iter().zip(values.values().iter());
+                let product = rows
+                    .map(|(&row, &value)| if row == code { value } else { 0.0 })
+                    .collect::<Vec<_>>();
+                let validity = combine_validities_and(codes.validity(), values.validity());
+                let name = output_column_name(position);
+                Float64Chunked::from_vec_validity(name, product, validity).into_column()
+            })
+            .collect();
+        Ok(DataFrame::new(codes.len(), products)?)
+    }
+
     pub(crate) fn codes(&self) -> &Column {
         &self.codes
     }
@@ -276,7 +305,7 @@ mod tests {
         let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
         let models = models.fit(training, ColumnSelection::All).unwrap();
         let models = models.transform(input).unwrap();
-        let frame = models.iter().next().unwrap().frame().unwrap();
+        let frame = models.iter().next().unwrap().design().unwrap();
         let columns = frame.columns().iter();
         columns
             .map(|column| column.bool().unwrap().iter().collect())
@@ -303,7 +332,7 @@ mod tests {
         let models = crate::parse("0 ~ C(x)").unwrap();
         let models = models.fit(&data, ColumnSelection::FullRank).unwrap();
         assert_eq!(
-            models.iter().next().unwrap().frame().unwrap(),
+            models.iter().next().unwrap().design().unwrap(),
             df!(
                 "1" => [1.0; 3],
                 "C(x)[`b`]" => [false, true, false],

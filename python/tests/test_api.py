@@ -96,7 +96,8 @@ def test_unfitted_terms_belong_to_a_role():
 
 def test_children_belong_to_a_role(data):
     formulas = formulars.parse("[z ~ x] ~ x")
-    for parent in (formulas[0], formulas.fit(data)[0]):
+    model = formulas.fit(data)[0]
+    for parent in (formulas[0], model, model.fitted):
         assert len(parent.children(Role.Dependent)) == 1
         assert len(parent.children(Role.Independent)) == 0
 
@@ -115,15 +116,12 @@ def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
 def test_fitted_fixed_effects_expose_codes_loadings_and_encoding(data):
     model = formulars.parse("y ~ 1 | firm[[x]]").fit(data)[0]
     (effect,) = model.fixed_effects
-    (term,) = model.terms(Role.FixedEffect)
-    assert term.fixed_effect is not None
-    for value in (effect, term.fixed_effect):
-        assert value.codes.to_list() == [0, 1, 0]
-        assert value.intercept is False
-        assert [loading.to_list() for loading in value.loadings] == [[4.0, 5.0, 6.0]]
-        assert value.encoding.codes["code"].to_list() == [0, 1]
-        assert value.encoding.levels["firm"].to_list() == ["a", "b"]
-        assert names(value.effect.group) == ["firm"]
+    assert effect.codes.to_list() == [0, 1, 0]
+    assert effect.intercept is False
+    assert [loading.to_list() for loading in effect.loadings] == [[4.0, 5.0, 6.0]]
+    assert effect.encoding.codes["code"].to_list() == [0, 1]
+    assert effect.encoding.levels["firm"].to_list() == ["a", "b"]
+    assert names(effect.effect.group) == ["firm"]
 
 
 def test_fixed_effects_support_lookup_by_source(data):
@@ -148,13 +146,13 @@ def test_fixed_effects_keep_their_order(data):
 def test_formula_that_reads_no_column_keeps_the_number_of_rows(data):
     (model,) = formulars.parse("0 ~ 1").fit(data)
 
-    assert model.frame().height == 3
+    assert model.design().height == 3
 
 
 def test_frame_of_a_transformed_collection_has_the_new_rows(data):
     models = formulars.parse("y ~ x - 1").fit(data)
     transformed = models.transform(data.tail(1))
-    assert_frame_equal(transformed[0].frame(), data.tail(1).select("y", "x"))
+    assert_frame_equal(transformed[0].design(), data.tail(1).select("y", "x"))
 
 
 def test_is_valid_returns_a_named_mask():
@@ -172,8 +170,8 @@ def test_is_valid_of_no_formulas_raises_value_error(data):
 
 def test_fit_drops_dependent_columns_unless_disabled(data):
     formulas = formulars.parse("y ~ C(firm)")
-    assert formulas.fit(data)[0].frame().columns == ["y", "1", "C(firm)[`b`]"]
-    assert formulas.fit(data, full_rank=False)[0].frame().width == 4
+    assert formulas.fit(data)[0].design().columns == ["y", "1", "C(firm)[`b`]"]
+    assert formulas.fit(data, full_rank=False)[0].design().width == 4
 
 
 @pytest.mark.parametrize(
@@ -186,13 +184,13 @@ def test_fit_drops_dependent_columns_unless_disabled(data):
 )
 def test_select_accepts_a_role_or_a_sequence(data, roles, expected):
     models = formulars.parse("y ~ x - 1").fit(data)
-    assert models[0].select(roles).frame().columns == expected
-    assert models.select(roles)[0].frame().columns == expected
+    assert models[0].select(roles).design().columns == expected
+    assert models.select(roles)[0].design().columns == expected
 
 
 def test_invalid_role_selections_raise(data):
     models = formulars.parse("y ~ x").fit(data)
-    for target in (models, models[0]):
+    for target in (models, models[0], models.fitted, models[0].fitted):
         with pytest.raises(KeyError):
             target.select(Role.FixedEffect)
         with pytest.raises(ValueError):
@@ -201,7 +199,7 @@ def test_invalid_role_selections_raise(data):
 
 def test_select_terms_accepts_role_by_name(data):
     model = formulars.parse("y ~ x + z").fit(data)[0]
-    assert model.select_terms("z", role=Role.Independent).frame().columns == ["z"]
+    assert model.select_terms("z", role=Role.Independent).design().columns == ["z"]
 
 
 @pytest.mark.parametrize(
@@ -222,7 +220,7 @@ def test_invalid_term_selections_raise(data, arguments, exception):
 
 def test_state_maps_names_to_frames(data):
     model = formulars.parse("y ~ 1 | firm").fit(data)[0]
-    call = model.terms(Role.FixedEffect)[0].factors[0].call
+    call = model.fitted.terms(Role.FixedEffect)[0].factors[0].call
     assert call is not None
     encoder = call.inputs[0].call
     assert encoder is not None
@@ -239,7 +237,7 @@ def test_state_maps_names_to_frames(data):
 
 def test_state_of_a_function_is_empty(data):
     model = formulars.parse("y ~ log(x) - 1").fit(data)[0]
-    call = model.terms(Role.Independent)[0].factors[0].call
+    call = model.fitted.terms(Role.Independent)[0].factors[0].call
     assert call is not None
     assert call.state is not None
     assert len(call.state) == 0
@@ -248,26 +246,54 @@ def test_state_of_a_function_is_empty(data):
 def test_changing_a_returned_object_leaves_the_model_unchanged(data):
     model = formulars.parse("y ~ C(firm, omit='a') | z").fit(data)[0]
     encoding = model.fixed_effects[0].encoding
-    column = model.columns(Role.Independent)[0]
+    column = model.fitted.columns(Role.Independent)[0]
     call = column.contributions[0].factor.call
     assert call is not None
 
-    model.frame().drop_in_place("y")
+    model.design().drop_in_place("y")
     encoding.codes.drop_in_place("code")
     encoding.levels.drop_in_place("z")
-    column.data[0] = True
+    model.design()[column.name][0] = True
     call.parameters.clear()
 
-    assert "y" in model.frame().columns
+    assert "y" in model.design().columns
     assert encoding.codes.columns == ["code"]
     assert encoding.levels.columns == ["z"]
-    assert column.data.to_list() == [False, True, False]
+    assert model.design()[column.name].to_list() == [False, True, False]
     assert call.parameters == {"omit": "a"}
+
+
+def test_fitted_formulas_transform_without_the_built_ones(data):
+    source = "y ~ scale(x) + C(firm)"
+    models = formulars.parse(source).fit(data)
+    expected = models[0].design()
+    fitted = models.fitted
+    assert len(fitted) == 1
+    for transformed in (
+        fitted.transform(data)[0],
+        fitted[0].transform(data),
+        fitted[source].transform(data),
+        models[0].fitted.transform(data),
+    ):
+        assert_frame_equal(transformed.design(), expected)
+
+
+def test_a_selected_fitted_formula_needs_only_its_inputs(data):
+    models = formulars.parse("y ~ x - 1 | firm").fit(data)
+    for fitted in (
+        models.select(Role.Independent)[0].fitted,
+        models.fitted.select(Role.Independent)[0],
+        models[0].fitted.select(Role.Independent),
+        models[0].fitted.select_terms("x", role=Role.Independent),
+    ):
+        assert [column.name for column in fitted.columns(Role.Independent)] == ["x"]
+        assert fitted.terms(Role.Dependent) == ()
+        assert fitted.transform(data.select("x")).design().columns == ["x"]
 
 
 def test_fitted_formulas_can_be_copied(data):
     models = formulars.parse("y ~ x | firm").fit(data)
-    for value in (models, models[0], models[0].select(Role.Independent)):
+    for value in (models, models[0], models.fitted, models[0].fitted):
         assert copy.copy(value) is value
         assert copy.deepcopy(value) is value
 
@@ -287,16 +313,31 @@ def test_roles_can_be_pickled(role):
 
 def test_fitted_formulas_can_be_pickled(data):
     models = formulars.parse(["y ~ x", "y ~ scale(x) + firm"]).fit(data)
-    expected = models[1].frame()
-    loaded = pickle.loads(pickle.dumps(models))
-    assert_frame_equal(loaded[1].transform(data).frame(), expected)
-    model = pickle.loads(pickle.dumps(models[1]))
-    assert_frame_equal(model.transform(data).frame(), expected)
+    expected = models[1].design()
+    loaded = pickle.loads(pickle.dumps(models.fitted))
+    assert_frame_equal(loaded[1].transform(data).design(), expected)
+    fitted = pickle.loads(pickle.dumps(models[1].fitted))
+    assert_frame_equal(fitted.transform(data).design(), expected)
+
+
+def test_pickled_formulas_can_be_selected_after_loading(data):
+    fitted = formulars.parse("y ~ scale(x) - 1").fit(data)[0].fitted
+    loaded = pickle.loads(pickle.dumps(fitted))
+    (column,) = loaded.columns(Role.Independent)
+    predictors = loaded.select(Role.Independent).transform(data.select("x"))
+    assert predictors.design().columns == [column.name]
+
+
+def test_pickling_built_formulas_points_to_the_fitted_ones(data):
+    models = formulars.parse("y ~ x").fit(data)
+    for value in (models, models[0]):
+        with pytest.raises(TypeError, match="fitted"):
+            pickle.dumps(value)
 
 
 def test_pickling_a_selection_raises_type_error(data):
-    models = formulars.parse("y ~ x | firm").fit(data)
-    for value in (models.select(Role.Independent), models[0].select(Role.Independent)):
+    fitted = formulars.parse("y ~ x | firm").fit(data).fitted
+    for value in (fitted.select(Role.Independent), fitted[0].select(Role.Independent)):
         with pytest.raises(TypeError):
             pickle.dumps(value)
 
@@ -315,7 +356,7 @@ print(model.transform(data).fixed_effects[0].codes.to_list())
 """
     result = subprocess.run(
         [sys.executable, "-c", script],
-        input=pickle.dumps(model),
+        input=pickle.dumps(model.fitted),
         capture_output=True,
         check=True,
     )

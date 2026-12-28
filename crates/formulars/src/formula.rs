@@ -1,13 +1,13 @@
 use crate::fit::{Definition, Fit, Mode};
-use crate::model::{FittedFormula, FittedFormulas, ModelError};
+use crate::model::{BuiltFormulas, FittedFormula, ModelError};
 use crate::parse::{
     FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult, is_identifier_character, parse_scalar,
 };
 use crate::selection::ColumnSelection;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
-    IntegerEncodingDefinition, IntegerEncodingState, InteractionDefinition, InteractionState,
-    ParameterValue, Transform, TransformError, validate_numeric_field,
+    IntegerEncodingDefinition, IntegerEncodingState, InteractionDefinition, ParameterValue,
+    Transform, TransformError, validate_numeric_field,
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
@@ -19,7 +19,7 @@ use polars_arrow::compute::utils::combine_validities_and;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use winnow::Parser;
 use winnow::combinator::fail;
 use winnow::error::{ContextError, StrContext, StrContextValue};
@@ -166,6 +166,26 @@ pub struct FittedFixedEffect {
 }
 
 impl FittedFixedEffect {
+    pub(crate) fn new(term: &Term, data: &[Column]) -> Option<Self> {
+        let grouped = term.as_factor()?.call()?;
+        let encoder = grouped.inputs().next()?.call()?;
+        let Transform::F(integer) = encoder.transform else {
+            return None;
+        };
+        let encoding = integer.state()?.clone();
+
+        let (codes, loadings) = data.split_first()?;
+        let loadings = DataFrame::new(codes.len(), loadings.to_vec())
+            .expect("the columns of a built term have the same height and unique names");
+
+        Some(Self {
+            term: term.clone(),
+            encoding,
+            codes: codes.clone(),
+            loadings,
+        })
+    }
+
     pub fn term(&self) -> &Term {
         &self.term
     }
@@ -676,7 +696,7 @@ impl Term {
     }
 
     /// The source factor for a term's columns
-    fn source(&self) -> Option<&Arc<Factor>> {
+    pub(crate) fn source(&self) -> Option<&Arc<Factor>> {
         match &self.kind {
             TermKind::Intercept => None,
             TermKind::Factor(factor) => Some(factor),
@@ -739,57 +759,36 @@ impl Term {
             .collect()
     }
 
-    fn assemble(
-        &self,
-        transformed: &mut [FittedFactor],
-        data: &DataFrame,
-        kept: &BTreeSet<PlSmallStr>,
-    ) -> Result<FittedTerm, ModelError> {
-        let columns = match self.source() {
-            Some(source) => {
-                let candidates = &lookup_factor(transformed, source).metadata;
-                let positions = (0..candidates.len())
-                    .filter(|&position| kept.contains(&candidates[position].name))
-                    .collect::<BTreeSet<_>>();
-                build_factor(transformed, source, &positions)?;
-                let source = lookup_factor(transformed, source);
-                positions
-                    .into_iter()
-                    .map(|position| {
-                        let column = source.output.columns()[position].clone();
-                        let column = column.expect("the selected columns are built");
-                        (column, source.metadata[position].clone())
-                    })
-                    .collect()
-            }
-            // The intercept's column is a constant column
-            None => {
-                let metadata = ColumnMetadata::intercept();
-                let ones = Scalar::from(1.0_f64);
-                let column = Column::new_scalar(metadata.name.clone(), ones, data.height());
-                let kept = kept.contains(&metadata.name);
-                kept.then_some((column, metadata)).into_iter().collect()
-            }
+    fn fitted(&self, fitted: &[&FittedFactor]) -> FittedTerm {
+        let lookup = |factor: &Arc<Factor>| {
+            fitted
+                .iter()
+                .find(|fitted| factor.is_same(&fitted.factor))
+                .expect("factor must be transformed before its consumer")
         };
-        let fitted = |factor: &Arc<Factor>| lookup_factor(transformed, factor);
         let kind = match &self.kind {
             TermKind::Intercept => TermKind::Intercept,
-            TermKind::Factor(factor) => TermKind::Factor(Arc::clone(&fitted(factor).factor)),
+            TermKind::Factor(factor) => TermKind::Factor(Arc::clone(&lookup(factor).factor)),
             TermKind::Interaction {
                 factors,
                 interaction,
             } => TermKind::Interaction {
                 factors: factors
                     .iter()
-                    .map(|factor| Arc::clone(&fitted(factor).factor))
+                    .map(|factor| Arc::clone(&lookup(factor).factor))
                     .collect(),
-                interaction: Arc::clone(&fitted(interaction).factor),
+                interaction: Arc::clone(&lookup(interaction).factor),
             },
         };
-        Ok(FittedTerm {
+        let candidates = match self.source() {
+            Some(source) => lookup(source).metadata.clone(),
+            None => vec![ColumnMetadata::intercept()],
+        };
+        FittedTerm {
             term: Self { kind },
-            columns,
-        })
+            selected: (0..candidates.len()).collect(),
+            columns: candidates,
+        }
     }
 }
 
@@ -1023,47 +1022,39 @@ impl Formula {
         Ok(Self { expressions })
     }
 
-    pub(crate) fn assemble(
+    pub(crate) fn fitted(
         &self,
-        factors: &mut [FittedFactor],
-        data: &DataFrame,
+        factors: &[&FittedFactor],
         selection: &ColumnSelection,
-    ) -> Result<FittedFormula, ModelError> {
+    ) -> FittedFormula {
         let fixed_effects = self.fixed_effects().collect::<Vec<_>>();
         let expressions = self
             .expressions
             .iter()
             .map(|(&role, expression)| {
-                let intercept = ColumnMetadata::intercept();
-                let columns = expression.terms.iter().flat_map(|term| {
-                    let metadata = match term.source() {
-                        Some(source) => &lookup_factor(factors, source).metadata,
-                        None => std::slice::from_ref(&intercept),
-                    };
-                    metadata.iter().map(move |column| (term, column))
-                });
-                let kept = match role {
-                    Role::Independent => selection.select(columns, &fixed_effects),
-                    Role::Dependent | Role::FixedEffect => selection.select(columns, &[]),
-                };
-                let fitted = expression
+                let terms = expression
                     .terms
                     .iter()
-                    .map(|term| term.assemble(factors, data, &kept))
-                    .collect::<Result<Vec<_>, ModelError>>()?;
+                    .map(|term| term.fitted(factors))
+                    .collect::<Vec<_>>();
+                let terms = match role {
+                    Role::Independent => selection.select(terms, &fixed_effects),
+                    Role::Dependent | Role::FixedEffect => selection.select(terms, &[]),
+                };
                 let children = expression
                     .children
                     .iter()
-                    .map(|child| child.assemble(factors, data, selection))
-                    .collect::<Result<Vec<_>, ModelError>>()?;
-                let expression =
-                    FittedExpression::new(data.height(), fitted, FittedFormulas::new(children))
-                        .map_err(TransformError::from)?;
-                Ok((role, expression))
+                    .map(|child| child.fitted(factors, selection))
+                    .collect();
+                (role, FittedExpression { terms, children })
             })
-            .collect::<Result<BTreeMap<_, _>, ModelError>>()?;
+            .collect();
 
-        Ok(FittedFormula::new(self.clone(), expressions, *selection))
+        FittedFormula {
+            formula: self.clone(),
+            expressions,
+            selection: *selection,
+        }
     }
 
     fn collect_terms<'a>(&'a self, output: &mut Vec<&'a Term>) {
@@ -1150,7 +1141,7 @@ impl Formulas {
         &self,
         data: &DataFrame,
         selection: ColumnSelection,
-    ) -> Result<FittedFormulas, ModelError> {
+    ) -> Result<BuiltFormulas, ModelError> {
         for formula in &self.formulas {
             formula.validate()?;
         }
@@ -1169,14 +1160,14 @@ impl Formulas {
             .collect::<Vec<_>>();
 
         // Fit factors once across every formula
-        let mut factors = evaluate_terms(&terms, data, Mode::Fit)?;
+        let factors = evaluate_terms(&terms, data, Mode::Fit)?;
 
-        let entries = lowered
+        let fitted = factors.fitted();
+        let formulas = lowered
             .iter()
-            .map(|formula| formula.assemble(&mut factors, data, &selection))
-            .collect::<Result<Vec<_>, ModelError>>()?;
-
-        Ok(FittedFormulas::new(entries))
+            .map(|formula| formula.fitted(&fitted, &selection))
+            .collect();
+        Ok(BuiltFormulas::build(formulas, factors))
     }
 }
 
@@ -1276,80 +1267,112 @@ impl ColumnMetadata {
     }
 }
 
+#[derive(Debug)]
 pub(crate) struct FittedFactor {
     factor: Arc<Factor>,
-    output: FactorData,
     metadata: Vec<ColumnMetadata>,
 }
 
 impl FittedFactor {
-    /// Indicate requested but unbuilt factors
-    fn unbuilt(&self, requested: &BTreeSet<usize>) -> BTreeSet<usize> {
-        requested
+    fn new(factor: Arc<Factor>, arguments: &[&FittedFactor]) -> Result<Self, ModelError> {
+        let metadata = factor.column_metadata(arguments)?;
+        Ok(Self { factor, metadata })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct BuiltFactor {
+    fitted: FittedFactor,
+    output: FactorData,
+    built: Mutex<BTreeMap<usize, Column>>,
+}
+
+impl BuiltFactor {
+    pub(crate) fn values(&self) -> &[Column] {
+        self.output.values()
+    }
+
+    /// The columns at `positions`
+    pub(crate) fn columns(&self, positions: &BTreeSet<usize>) -> Result<Vec<Column>, ModelError> {
+        let values = self.output.values();
+        let Some(codes) = self.output.codes() else {
+            let columns = positions.iter().map(|&position| values[position].clone());
+            return Ok(columns.collect());
+        };
+        let mut built = self.built.lock().expect("building doesn't panic");
+        let missing = positions
             .iter()
             .copied()
-            .filter(|&position| self.output.columns()[position].is_none())
-            .collect()
-    }
+            .filter(|position| !built.contains_key(position))
+            .collect::<BTreeSet<_>>();
 
-    /// Builds the indicators or products in `columns`
-    fn build(
-        &mut self,
-        factors: &[FittedFactor],
-        columns: &BTreeSet<usize>,
-    ) -> Result<(), ModelError> {
-        let frame = match (self.output.codes(), &self.factor.kind) {
-            (Some(codes), _) => call_result(&self.factor, codes.indicators(columns))?,
-            (
-                None,
-                FactorKind::Call {
-                    transform: Transform::Interaction(interaction),
-                    arguments,
-                },
-            ) => {
-                let inputs = arguments
-                    .iter()
-                    .map(|argument| &lookup_factor(factors, argument).output)
-                    .collect::<Vec<_>>();
-                call_result(&self.factor, interaction.build_products(&inputs, columns))?
-            }
-            // Fitting or transforming any other factor gives its columns
-            (None, _) => return Ok(()),
+        let columns = match values {
+            [] => codes.indicators(&missing),
+            values => codes.products(values, &missing),
         };
-        for (&position, column) in columns.iter().zip(frame.into_columns()) {
-            let name = self.metadata[position].name.clone();
-            self.output.set_column(position, column.with_name(name));
+        let columns = call_result(&self.fitted.factor, columns)?.into_columns();
+        for (position, column) in missing.into_iter().zip(columns) {
+            let name = self.fitted.metadata[position].name.clone();
+            built.insert(position, column.with_name(name));
         }
-        Ok(())
+        let columns = positions.iter().map(|position| built[position].clone());
+        Ok(columns.collect())
     }
 
-    fn new(
-        factor: Arc<Factor>,
-        arguments: &[&FittedFactor],
-        output: FactorData,
-    ) -> Result<Self, ModelError> {
-        let metadata = factor.column_metadata(arguments)?;
+    fn new(fitted: FittedFactor, output: FactorData) -> Self {
         assert_eq!(
             output.width(),
-            metadata.len(),
+            fitted.metadata.len(),
             "a factor has one name for each of its columns",
         );
-        let names = metadata.iter().map(|column| column.name.clone());
-        Ok(Self {
-            factor,
-            output: output.with_names(names),
-            metadata,
-        })
+        let output = match output.codes() {
+            Some(_) => output,
+            None => output.with_names(fitted.metadata.iter().map(|column| column.name.clone())),
+        };
+        Self {
+            fitted,
+            output,
+            built: Mutex::default(),
+        }
+    }
+}
+
+/// The factors of one `fit` or `transform`
+#[derive(Debug)]
+pub(crate) struct BuiltFactors {
+    factors: Vec<BuiltFactor>,
+    pub(crate) valid: Bitmap,
+}
+
+impl BuiltFactors {
+    pub(crate) fn get(&self, factor: &Arc<Factor>) -> &BuiltFactor {
+        lookup_factor(&self.factors, factor)
+    }
+
+    pub(crate) fn fitted(&self) -> Vec<&FittedFactor> {
+        self.factors.iter().map(|factor| &factor.fitted).collect()
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct FittedTerm {
     term: Term,
-    columns: Vec<(Column, ColumnMetadata)>,
+    columns: Vec<ColumnMetadata>,
+    pub(crate) selected: BTreeSet<usize>,
 }
 
 impl FittedTerm {
+    pub(crate) fn select_columns(mut self, kept: &BTreeSet<PlSmallStr>) -> Self {
+        self.selected
+            .retain(|&position| kept.contains(&self.columns[position].name));
+        self
+    }
+
+    pub(crate) fn selected_columns(&self) -> impl Iterator<Item = (&Term, &ColumnMetadata)> {
+        let positions = self.selected.iter();
+        positions.map(|&position| (&self.term, &self.columns[position]))
+    }
+
     pub fn factors(&self) -> &[Arc<Factor>] {
         self.term.factors()
     }
@@ -1359,58 +1382,18 @@ impl FittedTerm {
     }
 
     pub fn columns(&self) -> impl Iterator<Item = FormulaColumn<'_>> {
-        self.columns.iter().map(|(data, metadata)| FormulaColumn {
-            data,
-            term: &self.term,
-            metadata,
-        })
-    }
-
-    pub fn as_fixed_effect(&self) -> Option<FittedFixedEffect> {
-        let grouped = self.term.as_factor()?.call()?;
-        let encoder = grouped.inputs().next()?.call()?;
-        // Get specialized IntegerEncodingState instead of generic TransformState
-        let Transform::F(integer) = encoder.transform else {
-            return None;
-        };
-        let encoding = integer.state()?.clone();
-
-        let ((codes, _), loadings) = self.columns.split_first()?;
-        let loadings = loadings.iter().map(|(column, _)| column.clone()).collect();
-        let loadings = DataFrame::new(codes.len(), loadings)
-            .expect("the columns of a fitted term have the same height and unique names");
-
-        Some(FittedFixedEffect {
-            term: self.term.clone(),
-            encoding,
-            codes: codes.clone(),
-            loadings,
-        })
+        self.selected_columns()
+            .map(|(term, metadata)| FormulaColumn { term, metadata })
     }
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct FittedExpression {
     terms: Vec<FittedTerm>,
-    frame: DataFrame,
-    children: FittedFormulas,
+    children: Vec<FittedFormula>,
 }
 
 impl FittedExpression {
-    fn new(height: usize, terms: Vec<FittedTerm>, children: FittedFormulas) -> PolarsResult<Self> {
-        let columns = terms
-            .iter()
-            .flat_map(|term| term.columns.iter().map(|(column, _)| column.clone()))
-            .collect();
-        let frame = DataFrame::new(height, columns)?;
-
-        Ok(Self {
-            terms,
-            frame,
-            children,
-        })
-    }
-
     pub(crate) fn columns(&self) -> impl Iterator<Item = FormulaColumn<'_>> {
         self.terms.iter().flat_map(FittedTerm::columns)
     }
@@ -1423,47 +1406,13 @@ impl FittedExpression {
         self.terms.is_empty() && self.children.is_empty()
     }
 
-    pub(crate) fn frame(&self) -> &DataFrame {
-        &self.frame
-    }
-
-    pub(crate) fn children(&self) -> &FittedFormulas {
+    pub(crate) fn children(&self) -> &[FittedFormula] {
         &self.children
-    }
-
-    pub(crate) fn assemble(
-        &self,
-        factors: &mut [FittedFactor],
-        data: &DataFrame,
-    ) -> Result<Self, ModelError> {
-        let terms = self
-            .terms
-            .iter()
-            .map(|term| {
-                let kept = term
-                    .columns
-                    .iter()
-                    .map(|(_, column)| column.name.clone())
-                    .collect();
-                term.term.assemble(factors, data, &kept)
-            })
-            .collect::<Result<Vec<_>, ModelError>>()?;
-
-        let children = self
-            .children
-            .iter()
-            .map(|child| child.assemble(factors, data))
-            .collect::<Result<Vec<_>, ModelError>>()?;
-
-        Ok(
-            Self::new(data.height(), terms, FittedFormulas::new(children))
-                .map_err(TransformError::from)?,
-        )
     }
 
     pub(crate) fn select_terms(&self, query: &Expression) -> Result<Self, SelectionError> {
         for term in &query.terms {
-            if !self.terms.iter().any(|fitted| &fitted.term == term) {
+            if !self.terms.iter().any(|fitted| fitted.term() == term) {
                 return Err(SelectionError::MissingTerm(term.render()));
             }
         }
@@ -1471,25 +1420,26 @@ impl FittedExpression {
         let terms = self
             .terms
             .iter()
-            .filter(|term| query.terms.contains(&term.term))
+            .filter(|fitted| query.terms.contains(fitted.term()))
             .cloned()
-            .collect::<Vec<_>>();
+            .collect();
 
-        Self::new(self.frame.height(), terms, FittedFormulas::new(Vec::new()))
-            .map_err(SelectionError::Frame)
+        Ok(Self {
+            terms,
+            children: Vec::new(),
+        })
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct FormulaColumn<'a> {
-    data: &'a Column,
     term: &'a Term,
     metadata: &'a ColumnMetadata,
 }
 
 impl<'a> FormulaColumn<'a> {
-    pub fn data(&self) -> &'a Column {
-        self.data
+    pub fn name(&self) -> &'a str {
+        &self.metadata.name
     }
 
     pub fn term(&self) -> &'a Term {
@@ -1503,10 +1453,10 @@ impl<'a> FormulaColumn<'a> {
 
 fn evaluate_factors(
     scheduled: &[Arc<Factor>],
-    mut evaluated: Vec<FittedFactor>,
+    mut evaluated: Vec<BuiltFactor>,
     data: &DataFrame,
     mode: Mode,
-) -> Result<Vec<FittedFactor>, ModelError> {
+) -> Result<Vec<BuiltFactor>, ModelError> {
     for factor in scheduled {
         let (fitted, arguments, output) = match &factor.kind {
             FactorKind::Literal(value) => {
@@ -1538,6 +1488,10 @@ fn evaluate_factors(
                     .map(|argument| &argument.output)
                     .collect::<Vec<_>>();
                 let (transform, output) = call_result(factor, transform.evaluate(&inputs, mode))?;
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| &argument.fitted)
+                    .collect::<Vec<_>>();
                 let fitted = transform.map(|transform| FactorKind::Call {
                     transform,
                     arguments: arguments
@@ -1552,7 +1506,8 @@ fn evaluate_factors(
             Some(kind) => Arc::new(Factor { kind }),
             None => Arc::clone(factor),
         };
-        evaluated.push(FittedFactor::new(factor, &arguments, output)?);
+        let fitted = FittedFactor::new(factor, &arguments)?;
+        evaluated.push(BuiltFactor::new(fitted, output));
     }
     Ok(evaluated)
 }
@@ -1569,77 +1524,43 @@ pub(crate) fn save_factors(terms: &[&Term], output: &mut Vec<u8>) -> Result<(), 
     Ok(())
 }
 
-/// Restores the fitted state of each factor in `terms` and evaluates them on data without rows
+/// Restores the fitted state of each factor in `terms`
 pub(crate) fn restore_factors(
     terms: &[&Term],
     input: &mut &[u8],
-) -> Result<(Vec<FittedFactor>, DataFrame), ModelError> {
-    let mut factors = Vec::<Arc<Factor>>::new();
-    let mut columns = Vec::new();
+) -> Result<Vec<FittedFactor>, ModelError> {
+    let mut restored = Vec::<FittedFactor>::new();
     for factor in schedule_factors(terms) {
-        let kind = match &factor.kind {
-            FactorKind::Literal(value) => FactorKind::Literal(value.clone()),
+        let (kind, arguments) = match &factor.kind {
+            FactorKind::Literal(value) => (FactorKind::Literal(value.clone()), Vec::new()),
             FactorKind::Variable(variable) => {
-                let variable = variable.restore(input)?;
-                let state = variable.state().expect("a restored variable is fitted");
-                let name = variable.definition().name();
-                columns.push(Column::new_empty(name.into(), &state.dtype));
-                FactorKind::Variable(variable)
+                (FactorKind::Variable(variable.restore(input)?), Vec::new())
             }
             FactorKind::Call {
                 transform,
                 arguments,
-            } => FactorKind::Call {
-                transform: transform.restore(input)?,
-                arguments: arguments
+            } => {
+                let arguments = arguments
                     .iter()
                     .map(|argument| {
-                        let factor = factors.iter().find(|factor| *factor == argument);
-                        Arc::clone(factor.expect("arguments are scheduled before their call"))
+                        let fitted = restored.iter().find(|fitted| fitted.factor == *argument);
+                        fitted.expect("arguments are scheduled before their call")
                     })
-                    .collect(),
-            },
+                    .collect::<Vec<_>>();
+                let kind = FactorKind::Call {
+                    transform: transform.restore(input)?,
+                    arguments: arguments
+                        .iter()
+                        .map(|argument| Arc::clone(&argument.factor))
+                        .collect(),
+                };
+                (kind, arguments)
+            }
         };
-        factors.push(Arc::new(Factor { kind }));
+        let fitted = FittedFactor::new(Arc::new(Factor { kind }), &arguments)?;
+        restored.push(fitted);
     }
-    let data = DataFrame::new(0, columns).map_err(TransformError::from)?;
-    let factors = evaluate_factors(&factors, Vec::new(), &data, Mode::Transform)?;
-    Ok((factors, data))
-}
-
-fn build_factor(
-    scheduled: &mut [FittedFactor],
-    factor: &Arc<Factor>,
-    requested: &BTreeSet<usize>,
-) -> Result<(), ModelError> {
-    let position = scheduled
-        .iter()
-        .position(|entry| factor.is_same(&entry.factor))
-        .expect("factor must be transformed before its consumer");
-    let (earlier, rest) = scheduled.split_at_mut(position);
-    let fitted = &mut rest[0];
-    let columns = fitted.unbuilt(requested);
-    if columns.is_empty() {
-        return Ok(());
-    }
-    // Only mixed interactions read their arguments' columns
-    if let FactorKind::Call {
-        transform: Transform::Interaction(interaction),
-        arguments,
-    } = &fitted.factor.kind
-        && let Some(state @ InteractionState::Mixed { .. }) = interaction.state()
-    {
-        let (left, right): (BTreeSet<_>, BTreeSet<_>) = state
-            .argument_columns()
-            .enumerate()
-            .filter(|(position, _)| columns.contains(position))
-            .map(|(_, pair)| pair)
-            .unzip();
-        for (argument, columns) in arguments.iter().zip([left, right]) {
-            build_factor(earlier, argument, &columns)?;
-        }
-    }
-    fitted.build(earlier, &columns)
+    Ok(restored)
 }
 
 fn call_result<T>(factor: &Factor, result: Result<T, impl Display>) -> Result<T, ModelError> {
@@ -1684,7 +1605,7 @@ pub(crate) fn evaluate_terms(
     terms: &[&Term],
     data: &DataFrame,
     mode: Mode,
-) -> Result<Vec<FittedFactor>, ModelError> {
+) -> Result<BuiltFactors, ModelError> {
     let scheduled = schedule_factors(terms);
     if mode == Mode::Fit {
         // Lowering encodes each bare variable of a term whose column is a string, categorical, enum
@@ -1713,33 +1634,33 @@ pub(crate) fn evaluate_terms(
         .cloned()
         .partition(|factor| factor.is_stateless());
 
-    // Validity of variables and stateless transforms
-    let mut factors = evaluate_factors(&stateless, Vec::new(), data, mode)?;
-    if let Some(valid) = valid_rows(&factors, &must_be_finite)? {
-        for factor in &mut factors {
-            factor.output.nullify_rows(&valid);
+    // Stateful transforms are only fitted on rows that are valid in every stateless factor
+    let mut factors = Vec::new();
+    let mut valid = Bitmap::new_with_value(true, data.height());
+    for scheduled in [&stateless, &stateful] {
+        let evaluated = factors.len();
+        factors = evaluate_factors(scheduled, factors, data, mode)?;
+        if let Some(rows) = valid_rows(&factors[evaluated..], &must_be_finite)? {
+            for factor in &mut factors {
+                factor.output.nullify_rows(&rows);
+            }
+            valid = &valid & &rows;
         }
     }
-    // Validity of stateful transforms that depend on a fit
-    let mut factors = evaluate_factors(&stateful, factors, data, mode)?;
-    if let Some(valid) = valid_rows(&factors[stateless.len()..], &must_be_finite)? {
-        for factor in &mut factors {
-            factor.output.nullify_rows(&valid);
-        }
-    }
-    Ok(factors)
+    Ok(BuiltFactors { factors, valid })
 }
 
 fn valid_rows(
-    factors: &[FittedFactor],
+    factors: &[BuiltFactor],
     must_be_finite: &[&Arc<Factor>],
 ) -> Result<Option<Bitmap>, TransformError> {
     let mut columns = Vec::new();
     let mut checks = Vec::new();
-    for FittedFactor { factor, output, .. } in factors {
+    for BuiltFactor { fitted, output, .. } in factors {
+        let factor = &fitted.factor;
         let values = match output.codes() {
-            Some(codes) => vec![codes.codes()],
-            None => output.columns().iter().flatten().collect(),
+            Some(codes) => std::slice::from_ref(codes.codes()),
+            None => output.values(),
         };
         for column in values {
             // Two factors can have columns of the same name
@@ -1770,7 +1691,7 @@ fn valid_rows(
         .filter(|valid| valid.unset_bits() > 0))
 }
 
-pub(crate) fn column_validity(name: PlSmallStr, infinite: bool) -> Expr {
+fn column_validity(name: PlSmallStr, infinite: bool) -> Expr {
     Expr::Column(name).map(
         move |column| {
             let values = if column.dtype().is_float() {
@@ -1805,10 +1726,10 @@ fn float_validity(column: &Column, infinite: bool) -> PolarsResult<Bitmap> {
     Ok(valid)
 }
 
-fn lookup_factor<'a>(transformed: &'a [FittedFactor], factor: &Arc<Factor>) -> &'a FittedFactor {
+fn lookup_factor<'a>(transformed: &'a [BuiltFactor], factor: &Arc<Factor>) -> &'a BuiltFactor {
     transformed
         .iter()
-        .find(|entry| factor.is_same(&entry.factor))
+        .find(|entry| factor.is_same(&entry.fitted.factor))
         .expect("factor must be transformed before its consumer")
 }
 
@@ -1895,6 +1816,7 @@ impl std::error::Error for ValidationError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BuiltFormula;
     use crate::transform::FIT_CALLS;
     use polars::prelude::{CategoricalPhysical, Categories, FrozenCategories};
 
@@ -1903,7 +1825,7 @@ mod tests {
     }
 
     /// The first model of `source`, which keeps linearly dependent columns
-    fn fit(source: &str, data: &DataFrame) -> FittedFormula {
+    fn fit(source: &str, data: &DataFrame) -> BuiltFormula {
         let models = crate::parse(source).unwrap();
         let models = models.fit(data, ColumnSelection::All).unwrap();
         models.iter().next().unwrap().clone()
@@ -1914,19 +1836,21 @@ mod tests {
         formulas.fit(data, ColumnSelection::All).is_err()
     }
 
+    /// The columns on the right-hand side
+    fn design(model: &BuiltFormula) -> DataFrame {
+        let model = model.select(&[Role::Independent]).unwrap();
+        model.design().unwrap()
+    }
+
     /// The names of the columns on the right-hand side
-    fn names(model: &FittedFormula) -> Vec<&str> {
-        let frame = model.expression(Role::Independent).unwrap().frame();
-        frame
-            .columns()
-            .iter()
-            .map(|column| column.name().as_str())
-            .collect()
+    fn names(model: &BuiltFormula) -> Vec<&str> {
+        let columns = model.fitted().columns(Role::Independent).unwrap();
+        columns.map(|column| column.name()).collect()
     }
 
     /// A column on the right-hand side as floats
-    fn values(model: &FittedFormula, name: &str) -> Vec<Option<f64>> {
-        let frame = model.expression(Role::Independent).unwrap().frame();
+    fn values(model: &BuiltFormula, name: &str) -> Vec<Option<f64>> {
+        let frame = design(model);
         let column = frame
             .column(name)
             .unwrap()
@@ -2048,12 +1972,9 @@ mod tests {
             polars::df!("x" => [1.0, 2.0, 4.0], "g" => ["a", "a", "b"], "h" => ["u", "v", "v"])
                 .unwrap();
         let model = fit("0 ~ x + C(g):C(h):poly(x, 2) - 1", &data);
-        for column in model.columns(Role::Independent).unwrap() {
+        for column in model.fitted().columns(Role::Independent).unwrap() {
             let parts = column.contributions().map(FactorContribution::render);
-            assert_eq!(
-                column.data().name().as_str(),
-                parts.collect::<Vec<_>>().join(":")
-            );
+            assert_eq!(column.name(), parts.collect::<Vec<_>>().join(":"));
         }
     }
 
@@ -2066,11 +1987,12 @@ mod tests {
         .unwrap();
         let fitted = fit("y ~ x + [a + [b ~ w - 1] ~ z - 1] + [c ~ v - 1]", &data);
         for model in [&fitted, &fitted.transform(&data).unwrap()] {
-            let children = model.children(Role::Independent).iter().collect::<Vec<_>>();
+            let children = model.children(Role::Independent);
+            let children = children.iter().collect::<Vec<_>>();
             assert_eq!(names(children[0]), ["z"]);
             assert_eq!(names(children[1]), ["v"]);
-            let grandchild = children[0].children(Role::Dependent).iter().next();
-            assert_eq!(names(grandchild.unwrap()), ["w"]);
+            let grandchildren = children[0].children(Role::Dependent);
+            assert_eq!(names(grandchildren.iter().next().unwrap()), ["w"]);
         }
     }
 
@@ -2081,8 +2003,8 @@ mod tests {
         let selected = model.select(&[Role::Independent]).unwrap();
         let transformed = selected.transform(&data.drop("y").unwrap()).unwrap();
         assert_eq!(names(&transformed), ["x"]);
-        let child = transformed.children(Role::Independent).iter().next();
-        assert_eq!(names(child.unwrap()), ["z"]);
+        let children = transformed.children(Role::Independent);
+        assert_eq!(names(children.iter().next().unwrap()), ["z"]);
     }
 
     #[test]
@@ -2207,7 +2129,7 @@ mod tests {
     fn variables_keep_their_dtype() {
         let data = polars::df!("x" => [2_i32, 3]).unwrap();
         let model = fit("0 ~ x - 1", &data);
-        let frame = model.expression(Role::Independent).unwrap().frame();
+        let frame = design(&model);
         assert_eq!(frame[0].dtype(), &DataType::Int32);
     }
 
@@ -2323,8 +2245,8 @@ mod tests {
             for (model, source) in together.iter().zip(sources) {
                 let alone = crate::parse(source).unwrap();
                 let alone = alone.fit(&data, ColumnSelection::FullRank).unwrap();
-                let alone = alone.iter().next().unwrap().frame().unwrap();
-                assert_eq!(model.frame().unwrap(), alone, "{source}");
+                let alone = alone.iter().next().unwrap().design().unwrap();
+                assert_eq!(model.design().unwrap(), alone, "{source}");
             }
         }
     }
@@ -2339,6 +2261,67 @@ mod tests {
     }
 
     #[test]
+    fn columns_are_built_on_request() {
+        /// The number of columns built for the formulas that were fitted together with `models`
+        fn built(models: &BuiltFormulas) -> usize {
+            let factors = &models.iter().next().unwrap().factors.factors;
+            let built = factors.iter().map(|factor| factor.built.lock().unwrap());
+            built.map(|columns| columns.len()).sum()
+        }
+
+        let data = polars::df!(
+            "y" => [1.0, 2.0], "x" => [5.0, 6.0], "z" => [1.0, 2.0], "g" => ["a", "b"],
+        )
+        .unwrap();
+        let formulas = crate::parse("y ~ C(g) + C(g):x + sw0(z) + [x ~ C(g)] | z").unwrap();
+        let fitted = formulas.fit(&data, ColumnSelection::All).unwrap();
+        let transformed = fitted.transform(&data).unwrap();
+        for models in [&fitted, &transformed] {
+            models.is_valid().unwrap();
+            for model in models {
+                assert_eq!(model.fixed_effects().count(), 1);
+                model.select(&[Role::Dependent]).unwrap().design().unwrap();
+            }
+            assert_eq!(built(models), 0);
+            for model in models {
+                model.design().unwrap();
+                for child in &model.children(Role::Independent) {
+                    child.design().unwrap();
+                }
+            }
+            // Two columns each of `C(g)` and `C(g):x`
+            assert_eq!(built(models), 4);
+        }
+    }
+
+    #[test]
+    fn threads_share_built_columns() {
+        let height = 100_000;
+        let data = polars::df!(
+            "x" => vec![1.0; height],
+            "g" => (0..height as u32).map(|row| row % 20).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let model = fit("0 ~ C(g) + C(g):x - 1", &data);
+        let barrier = std::sync::Barrier::new(4);
+        let designs = std::thread::scope(|scope| {
+            let threads = [(); 4].map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    model.design().unwrap()
+                })
+            });
+            threads.map(|thread| thread.join().unwrap())
+        });
+        for design in &designs[1..] {
+            for (left, right) in designs[0].columns().iter().zip(design.columns()) {
+                let [left, right] = [left, right].map(Column::as_materialized_series);
+                assert!(Arc::ptr_eq(&left.0, &right.0), "{}", left.name());
+            }
+        }
+    }
+
+    #[test]
     fn models_share_the_columns_of_equal_terms() {
         let data = polars::df!("x" => [5.0, 6.0], "z" => [1.0, 2.0], "g" => ["a", "b"]).unwrap();
         let models = crate::parse("0 ~ C(g):x + sw0(z)").unwrap();
@@ -2346,11 +2329,9 @@ mod tests {
         for models in [&models, &models.transform(&data).unwrap()] {
             let [first, second] = [0, 1].map(|index| {
                 let model = models.iter().nth(index).unwrap();
-                let frame = model.expression(Role::Independent).unwrap().frame();
-                frame
-                    .column("C(g)[`a`]:x")
-                    .unwrap()
-                    .as_materialized_series()
+                let frame = design(model);
+                let column = frame.column("C(g)[`a`]:x").unwrap();
+                column.as_materialized_series().clone()
             });
             assert!(Arc::ptr_eq(&first.0, &second.0));
         }
@@ -2361,6 +2342,7 @@ mod tests {
         let data = polars::df!("y" => [1.0], "x" => [2.0]).unwrap();
         assert!(
             fit("y ~ x - x - 1", &data)
+                .fitted()
                 .columns(Role::Independent)
                 .is_err()
         );

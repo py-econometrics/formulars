@@ -2,7 +2,7 @@
 
 mod results;
 
-use formulars::{ColumnSelection, FittedFormulas, Role, parse};
+use formulars::{BuiltFormulas, ColumnSelection, Role, parse};
 use polars::prelude::*;
 use results::{ModelShape, Operation, Output, Results, Sample};
 use std::env;
@@ -52,13 +52,16 @@ fn measure_samples(
     formula: &str,
     operation: Operation,
     samples: usize,
-    mut run: impl FnMut() -> FittedFormulas,
+    mut run: impl FnMut() -> BuiltFormulas,
 ) -> Vec<Sample> {
     drop(black_box(run())); // One unreported warm-up.
     (0..samples)
         .map(|sample| {
             let start = Instant::now();
             let output = black_box(run());
+            for model in &output {
+                black_box(model.design().expect("valid design"));
+            }
             let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
             // Inspect and drop the output after timing.
             Sample {
@@ -73,7 +76,7 @@ fn measure_samples(
         .collect()
 }
 
-fn model_shapes(models: &FittedFormulas) -> Output {
+fn model_shapes(models: &BuiltFormulas) -> Output {
     Output::Fitted {
         models: models
             .iter()
@@ -81,19 +84,19 @@ fn model_shapes(models: &FittedFormulas) -> Output {
                 left: model
                     .select(&[Role::Dependent])
                     .expect("benchmark has a dependent expression")
-                    .frame()
-                    .expect("valid dependent frame")
+                    .design()
+                    .expect("valid dependent design")
                     .shape(),
                 right: model
                     .select(&[Role::Independent])
                     .expect("benchmark has an independent expression")
-                    .frame()
-                    .expect("valid independent frame")
+                    .design()
+                    .expect("valid independent design")
                     .shape(),
                 fixed_effects: model
                     .select(&[Role::FixedEffect])
                     .ok()
-                    .map(|model| model.frame().expect("valid fixed-effect frame").shape()),
+                    .map(|model| model.design().expect("valid fixed-effect design").shape()),
             })
             .collect(),
     }

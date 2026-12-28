@@ -22,7 +22,7 @@ fn main() {
     // Stores the expanded formulas
     let formulas = parse(formula).expect("valid formula");
 
-    // Fitting formulas creates a collection of `FittedFormula`s
+    // Fitting formulas creates a collection of `BuiltFormula`s
     // Transformations and data are shared across fitted formulas
     let data = sample_data(1_000_000).expect("valid sample data");
     let fits = formulas
@@ -37,7 +37,7 @@ fn main() {
             (Role::FixedEffect, "Fixed effects"),
         ] {
             let selected = fit.select(&[role]).expect("role exists in the formula");
-            println!("{label}:\n{}", selected.frame().expect("valid frame"));
+            println!("{label}:\n{}", selected.design().expect("valid design"));
         }
     }
 }

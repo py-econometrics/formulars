@@ -197,7 +197,7 @@ mod tests {
         let models = models
             .fit(training, ColumnSelection::All)?
             .transform(input)?;
-        let frame = models.iter().next().unwrap().frame().unwrap();
+        let frame = models.iter().next().unwrap().design().unwrap();
         let columns = frame.columns().iter();
         Ok(columns
             .map(|column| column.f64().unwrap().iter().collect())

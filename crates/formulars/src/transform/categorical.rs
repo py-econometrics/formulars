@@ -657,20 +657,20 @@ impl CategoricalState {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ColumnSelection, FittedFormula, ModelError};
+    use crate::{BuiltFormula, ColumnSelection, ModelError};
     use polars::prelude::{
         CategoricalPhysical, Categories, Column, DataFrame, DataType, FrozenCategories, df,
     };
 
-    fn fit(source: &str, data: &DataFrame) -> Result<FittedFormula, ModelError> {
+    fn fit(source: &str, data: &DataFrame) -> Result<BuiltFormula, ModelError> {
         let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
         let models = models.fit(data, ColumnSelection::All)?;
         Ok(models.iter().next().unwrap().clone())
     }
 
     /// The levels and bins of `model` that have a column
-    fn levels(model: &FittedFormula) -> Vec<String> {
-        let frame = model.frame().unwrap();
+    fn levels(model: &BuiltFormula) -> Vec<String> {
+        let frame = model.design().unwrap();
         let names = frame.columns().iter().map(|column| column.name());
         names
             .filter_map(|name| name.split('`').nth(1))
@@ -732,7 +732,7 @@ mod tests {
             Column::new("x".into(), [None::<i64>]),
         ] {
             let model = fit("C(x)", &x.into_frame()).unwrap();
-            assert_eq!(model.frame().unwrap().width(), 0);
+            assert_eq!(model.design().unwrap().width(), 0);
         }
     }
 
@@ -749,7 +749,7 @@ mod tests {
         let model = fit("C(x) + z", &data).unwrap();
         assert_eq!(levels(&model), [long, longer, "b"]);
         let prediction = model.transform(&data).unwrap();
-        assert_eq!(prediction.frame().unwrap(), model.frame().unwrap());
+        assert_eq!(prediction.design().unwrap(), model.design().unwrap());
     }
 
     #[test]
@@ -759,7 +759,7 @@ mod tests {
             let model = fit("C(x)", &x.head(Some(1)).into_frame()).unwrap();
             let prediction = model.transform(&x.into_frame()).unwrap();
             let expected = df!("C(x)[`b`]" => [Some(true), None]).unwrap();
-            assert_eq!(prediction.frame().unwrap(), expected, "{dtype}");
+            assert_eq!(prediction.design().unwrap(), expected, "{dtype}");
         }
     }
 
@@ -840,7 +840,7 @@ mod tests {
         let data = df!("x" => ["a", "b", "c", "d"]).unwrap();
         let model = fit("C(x, bin={'db': ['d', 'b', 'd'], 'z': ['c']})", &data).unwrap();
         assert_eq!(levels(&model), ["a", "db", "z"]);
-        let frame = model.frame().unwrap();
+        let frame = model.design().unwrap();
         let expected = Column::new("".into(), [false, true, false, true]);
         assert_eq!(frame[1].clone().with_name("".into()), expected);
     }

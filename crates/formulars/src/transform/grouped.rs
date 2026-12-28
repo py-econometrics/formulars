@@ -103,7 +103,7 @@ impl GroupedTransform {
 
 #[cfg(test)]
 mod tests {
-    use crate::{ColumnSelection, ModelError, Role};
+    use crate::{ColumnSelection, ModelError};
     use polars::prelude::{Column, DataFrame, DataType, df};
 
     /// The loadings of the fixed effect `source`
@@ -111,7 +111,7 @@ mod tests {
         let models = crate::parse(&format!("0 ~ 0 | {source}")).unwrap();
         let models = models.fit(data, ColumnSelection::All)?;
         let model = models.iter().next().unwrap();
-        let effect = model.terms(Role::FixedEffect)[0].as_fixed_effect();
+        let effect = model.fixed_effects().next();
         Ok(effect.unwrap().loadings().clone())
     }
 
