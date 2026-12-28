@@ -2,12 +2,12 @@ from collections.abc import Sequence
 
 from . import _formulars
 from ._formulars import (
+    BuiltTerm,
     Factor,
     FactorContribution,
     FittedFixedEffect,
     FittedFormula,
     FittedFormulas,
-    FittedTerm,
     FixedEffect,
     FixedEffectEncoding,
     Formula,
@@ -20,12 +20,12 @@ from ._formulars import (
 )
 
 __all__ = [
+    "BuiltTerm",
     "Factor",
     "FactorContribution",
     "FittedFixedEffect",
     "FittedFormula",
     "FittedFormulas",
-    "FittedTerm",
     "FixedEffect",
     "FixedEffectEncoding",
     "Formula",

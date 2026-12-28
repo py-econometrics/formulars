@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod _formulars {
     #[pymodule_export]
     use super::{
-        Factor, FactorContribution, FittedFixedEffect, FittedFormula, FittedFormulas, FittedTerm,
+        BuiltTerm, Factor, FactorContribution, FittedFixedEffect, FittedFormula, FittedFormulas,
         FixedEffect, FixedEffectEncoding, Formula, FormulaColumn, Formulas, Role, Term,
         TransformCall, TransformState, parse, parse_many,
     };
@@ -334,7 +334,7 @@ impl FittedFormula {
     fn terms<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(
             py,
-            self.inner.terms(role.into()).iter().map(FittedTerm::from),
+            self.inner.terms(role.into()).iter().map(BuiltTerm::from),
         )
     }
 
@@ -355,7 +355,7 @@ impl FittedFormula {
         self.inner
             .terms(formulars::Role::FixedEffect)
             .iter()
-            .filter_map(formulars::FittedTerm::as_fixed_effect)
+            .filter_map(formulars::BuiltTerm::as_fixed_effect)
             .map(|inner| FittedFixedEffect { inner })
     }
 }
@@ -581,12 +581,12 @@ impl Term {
 }
 
 #[pyclass(frozen, module = "formulars")]
-struct FittedTerm {
-    inner: formulars::FittedTerm,
+struct BuiltTerm {
+    inner: formulars::BuiltTerm,
 }
 
-impl From<&formulars::FittedTerm> for FittedTerm {
-    fn from(term: &formulars::FittedTerm) -> Self {
+impl From<&formulars::BuiltTerm> for BuiltTerm {
+    fn from(term: &formulars::BuiltTerm) -> Self {
         Self {
             inner: term.clone(),
         }
@@ -594,7 +594,7 @@ impl From<&formulars::FittedTerm> for FittedTerm {
 }
 
 #[pymethods]
-impl FittedTerm {
+impl BuiltTerm {
     fn __repr__(&self) -> String {
         self.inner.term().render()
     }

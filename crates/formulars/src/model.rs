@@ -1,6 +1,6 @@
 use crate::fit::Mode;
 use crate::formula::{
-    FittedExpression, FittedFactor, FittedTerm, Role, Term, ValidationError, column_validity,
+    BuiltTerm, FittedExpression, FittedFactor, Role, Term, ValidationError, column_validity,
     evaluate_terms, input_names, parse_one, restore_factors, save_factors,
 };
 use crate::parse::{ParseResult, parse_term};
@@ -72,7 +72,7 @@ impl FittedFormula {
         Ok(expression.columns())
     }
 
-    pub fn terms(&self, role: Role) -> &[FittedTerm] {
+    pub fn terms(&self, role: Role) -> &[BuiltTerm] {
         self.expressions
             .get(&role)
             .map_or(&[], FittedExpression::terms)
@@ -173,7 +173,7 @@ impl FittedFormula {
         self.with_children()
             .into_iter()
             .flat_map(|formula| formula.expressions.values())
-            .flat_map(|expression| expression.terms().iter().map(FittedTerm::term))
+            .flat_map(|expression| expression.terms().iter().map(BuiltTerm::term))
             .collect()
     }
 
