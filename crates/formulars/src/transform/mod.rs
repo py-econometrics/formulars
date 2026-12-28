@@ -25,7 +25,7 @@ pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
 
 use crate::fit::{Fit, Mode};
-use crate::formula::ComponentKey;
+use crate::formula::{Component, ComponentKey};
 pub use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
 use crate::transform::state::ExportState;
@@ -325,10 +325,10 @@ impl Transform {
         })
     }
 
-    /// The keys of a fitted transform's output columns
-    pub(crate) fn components(&self) -> Result<Vec<ComponentKey>, TransformError> {
-        let components = match self {
-            Self::C(categorical) => categorical.fitted_state()?.components(),
+    /// The output columns of a fitted transform, including omitted ones
+    pub(crate) fn components(&self) -> Result<Vec<Component>, TransformError> {
+        let keys = match self {
+            Self::C(categorical) => return Ok(categorical.fitted_state()?.components()),
             Self::Poly(polynomial) => {
                 polynomial.fitted_state()?;
                 polynomial.definition().components()
@@ -347,7 +347,7 @@ impl Transform {
                 "the contributions of an interaction's columns are its arguments' contributions"
             ),
         };
-        Ok(components)
+        Ok(keys.into_iter().map(Component::from).collect())
     }
 
     pub(crate) fn state(&self) -> Option<TransformState> {

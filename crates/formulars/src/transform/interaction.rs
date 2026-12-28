@@ -32,21 +32,23 @@ pub(crate) enum InteractionState {
 }
 
 impl InteractionState {
-    pub(crate) fn argument_columns(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let (right_count, columns) = match self {
-            Self::Categorical { counts, kept, .. } => (u64::from(counts[1]), *kept as usize),
-            Self::Mixed { widths } => (widths[1] as u64, widths[0] * widths[1]),
-        };
-        (0..columns).map(move |column| {
-            // A joint index is `left * right_count + right`. The columns of a product are all
-            // pairs, so the joint index of a product's column is the column's position
-            let joint = match self {
-                Self::Categorical { observed, .. } => observed[column],
-                Self::Mixed { .. } => column as u64,
-            };
-            let (left, right) = decode_joint_code(joint, right_count);
-            (left as usize, right as usize)
-        })
+    /// The observed pairs of an item of `left` and an item of `right`
+    pub(crate) fn pairs<'a, T>(&self, left: &'a [T], right: &'a [T]) -> Vec<(&'a T, &'a T)> {
+        match self {
+            Self::Categorical {
+                counts, observed, ..
+            } => observed
+                .iter()
+                .map(|&joint| {
+                    let (left_code, right_code) = decode_joint_code(joint, u64::from(counts[1]));
+                    (&left[left_code as usize], &right[right_code as usize])
+                })
+                .collect(),
+            Self::Mixed { .. } => left
+                .iter()
+                .flat_map(|left| right.iter().map(move |right| (left, right)))
+                .collect(),
+        }
     }
 
     /// The products of each column in `left` with each column in `right`
@@ -55,13 +57,16 @@ impl InteractionState {
         let inputs = columns
             .enumerate()
             .map(|(index, column)| column.clone().with_name(argument_column_name(index)));
+        let values = (0..left.len() + right.len())
+            .map(|index| col(argument_column_name(index)).cast(DataType::Float64))
+            .collect::<Vec<_>>();
+        let (left, right) = values.split_at(left.len());
         let products = self
-            .argument_columns()
+            .pairs(left, right)
+            .into_iter()
             .enumerate()
-            .map(|(position, (left_index, right_index))| {
-                let [left, right] = [left_index, left.len() + right_index]
-                    .map(|index| col(argument_column_name(index)).cast(DataType::Float64));
-                (left * right).alias(output_column_name(position))
+            .map(|(position, (left, right))| {
+                (left.clone() * right.clone()).alias(output_column_name(position))
             })
             .collect::<Vec<_>>();
         // Polars evaluates the expressions of one selection in parallel

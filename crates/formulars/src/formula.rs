@@ -377,14 +377,13 @@ impl Factor {
         self: &Arc<Self>,
         arguments: &[&FittedFactor],
     ) -> Result<Vec<ColumnMetadata>, TransformError> {
-        let (transform, keys) = match &self.kind {
+        let (transform, components) = match &self.kind {
             FactorKind::Literal(_) | FactorKind::Variable(_) => {
                 return Ok(vec![ColumnMetadata {
                     name: self.render().into(),
                     contributions: vec![FactorContribution {
                         factor: Arc::clone(self),
-                        key: ComponentKey::None,
-                        position: 0,
+                        component: ComponentKey::None.into(),
                     }],
                 }]);
             }
@@ -398,19 +397,16 @@ impl Factor {
                 };
                 // Interactions are column names joined by `:`
                 return Ok(state
-                    .argument_columns()
-                    .map(|(left_position, right_position)| {
-                        let left = &left.metadata[left_position];
-                        let right = &right.metadata[right_position];
-                        ColumnMetadata {
-                            name: format!("{}:{}", left.name, right.name).into(),
-                            contributions: left
-                                .contributions
-                                .iter()
-                                .chain(&right.contributions)
-                                .cloned()
-                                .collect(),
-                        }
+                    .pairs(&left.metadata, &right.metadata)
+                    .into_iter()
+                    .map(|(left, right)| ColumnMetadata {
+                        name: format!("{}:{}", left.name, right.name).into(),
+                        contributions: left
+                            .contributions
+                            .iter()
+                            .chain(&right.contributions)
+                            .cloned()
+                            .collect(),
                     })
                     .collect());
             }
@@ -421,15 +417,13 @@ impl Factor {
             .flat_map(|argument| &argument.metadata)
             .map(|column| column.name.as_str())
             .collect::<Vec<_>>();
-        Ok(keys
+        Ok(components
             .into_iter()
-            .enumerate()
-            .map(|(position, key)| ColumnMetadata {
-                name: transform.column_name(&names, &key),
+            .map(|component| ColumnMetadata {
+                name: transform.column_name(&names, &component.key),
                 contributions: vec![FactorContribution {
                     factor: Arc::clone(self),
-                    key,
-                    position,
+                    component,
                 }],
             })
             .collect())
@@ -780,14 +774,16 @@ impl Term {
                 interaction: Arc::clone(&lookup(interaction).factor),
             },
         };
-        let candidates = match self.source() {
+        let columns = match self.source() {
             Some(source) => lookup(source).metadata.clone(),
             None => vec![ColumnMetadata::intercept()],
         };
         FittedTerm {
             term: Self { kind },
-            selected: (0..candidates.len()).collect(),
-            columns: candidates,
+            selected: (0..columns.len())
+                .filter(|&position| columns[position].is_kept())
+                .collect(),
+            columns,
         }
     }
 }
@@ -1228,12 +1224,30 @@ pub(crate) struct ColumnMetadata {
     contributions: Vec<FactorContribution>,
 }
 
+/// One column of a factor
+#[derive(Clone, Debug)]
+pub(crate) struct Component {
+    pub(crate) key: ComponentKey,
+    /// The levels that the column holds. Empty if the factor isn't categorical
+    pub(crate) levels: Vec<usize>,
+    /// Whether the column is kept, not omitted
+    pub(crate) kept: bool,
+}
+
+impl From<ComponentKey> for Component {
+    fn from(key: ComponentKey) -> Self {
+        Self {
+            key,
+            levels: Vec::new(),
+            kept: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FactorContribution {
     factor: Arc<Factor>,
-    key: ComponentKey,
-    /// The position of this contribution in the factor's fitted columns.
-    position: usize,
+    component: Component,
 }
 
 impl FactorContribution {
@@ -1242,11 +1256,15 @@ impl FactorContribution {
     }
 
     pub fn key(&self) -> &ComponentKey {
-        &self.key
+        &self.component.key
+    }
+
+    pub(crate) fn levels(&self) -> &[usize] {
+        &self.component.levels
     }
 
     pub fn render(&self) -> String {
-        self.factor.render_with_key(&self.key)
+        self.factor.render_with_key(self.key())
     }
 }
 
@@ -1258,12 +1276,14 @@ impl ColumnMetadata {
         }
     }
 
-    pub(crate) fn contributions_with_positions(
-        &self,
-    ) -> impl Iterator<Item = (&Arc<Factor>, &ComponentKey, usize)> {
-        self.contributions
-            .iter()
-            .map(|column| (&column.factor, &column.key, column.position))
+    pub(crate) fn contributions(&self) -> &[FactorContribution] {
+        &self.contributions
+    }
+
+    /// Whether none of the column's levels are omitted
+    fn is_kept(&self) -> bool {
+        let mut contributions = self.contributions.iter();
+        contributions.all(|contribution| contribution.component.kept)
     }
 }
 
@@ -1322,7 +1342,11 @@ impl BuiltFactor {
     fn new(fitted: FittedFactor, output: FactorData) -> Self {
         assert_eq!(
             output.width(),
-            fitted.metadata.len(),
+            fitted
+                .metadata
+                .iter()
+                .filter(|column| column.is_kept())
+                .count(),
             "a factor has one name for each of its columns",
         );
         let output = match output.codes() {

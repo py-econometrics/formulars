@@ -77,10 +77,11 @@ impl<'a> Variables<'a> {
     fn function(&mut self, metadata: &'a ColumnMetadata) -> (Function, usize) {
         let mut function = Function::one();
         let mut reference_levels = 0;
-        for (factor, key, column_position) in metadata.contributions_with_positions() {
+        for contribution in metadata.contributions() {
+            let (factor, key) = (contribution.factor(), contribution.key());
             let factor_function = match factor.as_categorical() {
                 Some((input, state)) => {
-                    let levels = state.column_levels(column_position);
+                    let levels = contribution.levels();
                     reference_levels += usize::from(levels.contains(&state.reference()));
                     let variable = position(&mut self.categorical, input, |other| *other == input);
                     Function::levels(variable, state.level_count(), levels)

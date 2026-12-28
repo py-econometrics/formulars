@@ -1,7 +1,7 @@
 use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError, call_name};
 use crate::fit::Definition;
-use crate::formula::ComponentKey;
+use crate::formula::{Component, ComponentKey};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
@@ -597,10 +597,8 @@ impl EncodedColumn {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CategoricalState {
     levels: Series,
-    /// The kept columns with their key
     kept: Vec<(Scalar, EncodedColumn)>,
-    /// The omitted columns
-    omitted: Vec<EncodedColumn>,
+    omitted: Vec<(Scalar, EncodedColumn)>,
     /// The position in `levels` of the reference level
     reference: usize,
 }
@@ -617,6 +615,10 @@ impl CategoricalState {
             .into_iter()
             .map(|column| (column.key(&fitted_levels), column))
             .collect();
+        let omitted = omitted
+            .into_iter()
+            .map(|column| (column.key(&fitted_levels), column))
+            .collect();
         Ok(Self {
             levels,
             kept,
@@ -630,7 +632,7 @@ impl CategoricalState {
             input,
             &self.levels,
             self.kept.iter().map(|(_, column)| column.levels()),
-            self.omitted.iter().map(EncodedColumn::levels),
+            self.omitted.iter().map(|(_, column)| column.levels()),
         )
     }
 
@@ -642,16 +644,15 @@ impl CategoricalState {
         self.reference
     }
 
-    /// The levels that the kept column at `position` holds
-    pub(crate) fn column_levels(&self, position: usize) -> &[usize] {
-        self.kept[position].1.levels()
-    }
-
-    pub(super) fn components(&self) -> Vec<ComponentKey> {
-        self.kept
-            .iter()
-            .map(|(key, _)| ComponentKey::Scalar(key.clone()))
-            .collect()
+    pub(super) fn components(&self) -> Vec<Component> {
+        let component = |(key, column): &(Scalar, EncodedColumn), kept| Component {
+            key: ComponentKey::Scalar(key.clone()),
+            levels: column.levels().to_vec(),
+            kept,
+        };
+        let kept = self.kept.iter().map(|column| component(column, true));
+        let omitted = self.omitted.iter().map(|column| component(column, false));
+        kept.chain(omitted).collect()
     }
 }
 
