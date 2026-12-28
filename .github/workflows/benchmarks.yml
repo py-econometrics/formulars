@@ -27,11 +27,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      POLARS_MAX_THREADS: "1"
-      BENCH_ROWS: "1000000"
-      BENCH_SAMPLES: "50"
-      BENCH_ROUNDS: "4"
-      BENCH_REGRESSION_PERCENT: "10"
+      GUNGRAUN_HOME: ${{ github.workspace }}/gungraun
+      GUNGRAUN_PARALLEL: auto
+      MAX_INCREASE: 10%
     steps:
       - uses: actions/checkout@v7
         with:
@@ -69,69 +67,55 @@ jobs:
           workspaces: |
             base
             candidate
-      - name: Build
+      - name: Compare Gungraun versions
+        id: gungraun
         shell: bash
         run: |
-          revisions="candidate"
-          base_schema="base/crates/formulars/benches/results/mod.rs"
-          if [[ ! -f "$base_schema" ]]; then
-            base_schema="base/benches/results/mod.rs"
-          fi
-          if [[ -f base/benches/benchmark.rs || -f base/crates/formulars/benches/benchmark.rs ]] &&
-             cmp -s "$base_schema" candidate/crates/formulars/benches/results/mod.rs; then
-            revisions="base candidate"
-          fi
-          echo "BENCH_REVISIONS=$revisions" >> "$GITHUB_ENV"
-          for revision in $revisions; do
-            cargo bench --locked --manifest-path "$revision/Cargo.toml" --bench benchmark --no-run
-          done
-          cargo build --release --locked --manifest-path candidate/Cargo.toml --example compare_benchmarks
-      - name: Benchmark
+          version() {
+            cargo metadata --locked --format-version 1 --manifest-path "$1/Cargo.toml" |
+              jq -r '.packages[] | select(.name == "gungraun").version'
+          }
+          candidate=$(version candidate)
+          base=$(version base)
+          echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      # The runner has to match the version of the library
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: gungraun-runner@${{ steps.gungraun.outputs.candidate }}
+      - name: Install Valgrind
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes valgrind
+      - name: Count base
+        if: steps.gungraun.outputs.base == steps.gungraun.outputs.candidate
         shell: bash
         run: |
-          for revision in $BENCH_REVISIONS; do
-            mkdir -p "benchmark-results/$revision"
-          done
-          for ((round = 0; round < BENCH_ROUNDS; round++)); do
-            order="$BENCH_REVISIONS"
-            if [[ "$order" == "base candidate" ]] && ((round % 2)); then
-              order="candidate base"
-            fi
-            for revision in $order; do
-              echo "Round $round: $revision"
-              result="benchmark-results/$revision/round-$round.json"
-              cargo bench --locked --manifest-path "$revision/Cargo.toml" --bench benchmark -- \
-                "$BENCH_ROWS" "$BENCH_SAMPLES" \
-                > "$result"
-              jq empty "$result"
-            done
-          done
-      - name: Compare and publish summary
+          cargo bench --locked --manifest-path base/Cargo.toml --bench instructions -- --save-baseline=base
+          echo "COMPARISON=--baseline=base --callgrind-limits=ir=$MAX_INCREASE" >> "$GITHUB_ENV"
+      - name: Count candidate
+        shell: bash
+        env:
+          CARGO_TERM_COLOR: never
+        run: |
+          cargo bench --locked --manifest-path candidate/Cargo.toml --bench instructions -- $COMPARISON | tee counts.txt
+      - name: Publish summary
+        if: always()
         shell: bash
         run: |
           {
-            echo '# Benchmark comparison'
+            echo '# Instruction counts'
             echo
             echo "Base: $(git -C base rev-parse HEAD)"
             echo "Candidate: $(git -C candidate rev-parse HEAD)"
             echo
-            echo "$BENCH_ROWS rows; $POLARS_MAX_THREADS thread(s); $BENCH_ROUNDS rounds; $BENCH_SAMPLES samples per round."
-            echo
-            rustc --version
-            echo
-            echo "Release builds, default features. Mean runtime regressions greater than $BENCH_REGRESSION_PERCENT% fail the job."
-            echo
-            if [[ -d benchmark-results/base ]]; then
-              candidate/target/release/examples/compare_benchmarks benchmark-results/base benchmark-results/candidate
+            if [[ -n "$COMPARISON" ]]; then
+              echo "Each line shows candidate|base. An increase of more than $MAX_INCREASE fails the job."
             else
-              echo 'Baseline skipped: benchmark harness unavailable or result definitions differ.'
-              echo
-              candidate/target/release/examples/compare_benchmarks - benchmark-results/candidate
+              echo 'Not compared: the base has no instruction counts from the same version of Gungraun.'
             fi
-          } | tee benchmark-results/summary.md "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: benchmark-results
-          path: benchmark-results/
-          if-no-files-found: warn
+            echo
+            echo '```text'
+            cat counts.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

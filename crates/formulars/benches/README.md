@@ -1,88 +1,66 @@
 # Benchmarks
 
-Run in Cargo's optimized benchmark profile. Positional arguments are rows and
-measured samples (defaults: 1000000 and 10).
+There are two benchmarks with the same workloads:
+
+- `instructions` counts CPU instructions. CI uses it to compare pull requests.
+- `benchmark` measures time. Run it on a quiet machine.
+
+## Instruction counts
+
+[Gungraun](https://github.com/gungraun/gungraun) runs each workload once under
+Valgrind and counts its instructions. Unlike time, the counts hardly depend on the
+machine or on what else runs on it. They don't include work inside the operating
+system, such as page faults, so measure the time of changes that mainly affect memory.
+
+Running it needs Linux, Valgrind and the `gungraun-runner` that matches the version of
+`gungraun` in `Cargo.lock`:
 
 ```sh
-POLARS_MAX_THREADS=1 cargo bench --locked --bench benchmark -- 1000000 10 > /tmp/base.json
-POLARS_MAX_THREADS=1 cargo bench --locked --bench benchmark -- 1000000 10 > /tmp/candidate.json
-cargo run --locked --example compare_benchmarks -- /tmp/base.json /tmp/candidate.json
+cargo install --locked gungraun-runner@0.20.2
+cargo bench --locked --bench instructions -- --save-baseline=base
+# Change something
+cargo bench --locked --bench instructions -- --baseline=base
 ```
 
-These commands compare two runs of the current revision. The comparator also
-accepts directories of JSON results, pooling samples across rounds.
+Callgrind only counts the thread that runs the benchmark. The setup therefore tells
+Polars not to use its thread pool. Creating the data, fitting the model for `transform`,
+one warm-up run and dropping the results aren't counted.
 
-The Benchmarks workflow compares each PR's merge commit with its exact base
-(the merge commit's first parent). Manual runs accept explicit base and candidate
-revisions; choose the same revision for a control run. It uses Ubuntu 24.04,
-Rust 1.99.1, default crate features, release builds, and one Polars thread.
-Both revisions are built with their own lockfiles before any measurement.
-Each revision uses a separate target directory. Cargo launches the benchmarks;
-its build checks are outside the timed sections.
-Four rounds alternate base/candidate and candidate/base order. Each process
-performs its own warm-up. Results appear in the job summary and artifact.
+The Benchmarks workflow compares each pull request's merge commit with its exact base
+(the merge commit's first parent) and fails if a workload needs over 10% more
+instructions. Manual runs accept any two revisions. Choose the same revision twice for a
+control run. If the base doesn't have this benchmark, or uses another version of
+Gungraun, the workflow only reports the candidate.
 
-Orchestration lives entirely in `.github/workflows/benchmarks.yml`, with separate
-build, benchmark, and comparison steps. If the base predates the harness or its
-result definitions differ from the candidate, only the candidate runs, and its
-timings are reported without percentage changes.
-Compilation, execution, and malformed JSON failures fail
-the job. A comparable workload whose mean runtime increases by more than 10%
-also fails the job; the full report and artifacts remain available.
+Results are compared by name. Give a workload a new name when its formula changes.
 
-The runner writes JSON using the shared types in `results/mod.rs`. Results
-contain raw samples, formulas, operation types, output shapes,
-row count, and the configured `POLARS_MAX_THREADS` value. The comparator reports
-mean milliseconds per operation ± sample standard deviation, rounded to three
-significant digits. Percentage changes compare means. Candidate-only runs use a
-three-column table without empty baseline or percentage columns. Standard
-deviation is unavailable (`—`) when there is only one sample.
-The two operations are parsing plus fitting (`ParseAndFit`) and fitted
-transformation (`Transform`). There is no standalone parsing benchmark. Each sample
-times one operation. Older parsing results remain readable for comparisons
-against earlier revisions.
-Durations are stored as fractional milliseconds to retain submillisecond precision.
-Different formulas, output shapes, row counts, or thread settings
-are reported as incomparable; added and removed workloads retain their available
-timings, with percentage changes omitted.
-The workflow sets `BENCH_REGRESSION_PERCENT=10` to control the regression
-threshold. Without this environment variable, the comparator only reports
-timings. Candidate-only, added, removed, and incomparable workloads do not
-trigger the regression check. Runner noise can cause false alarms.
+## Time
 
-Data construction, warm-up, output inspection, serialization, and result
-destruction are outside timing.
-Transformation reuses a model fitted outside timing. The deterministic dataset has
-90% fully finite rows; the remaining rows contain nulls, NaN, or infinities.
-The `categorical` workload applies `C` to a string column; `integer` encodes it
-as a fixed effect using pipe syntax. Their `_native` counterparts use a
-categorical copy of the same column.
-Categorical conversion happens during data construction, outside timing.
-The `mixed_interactions` workload, `y ~ a*b*C(g1)*C(g2)`, expands to every
-interaction of two numeric and two categorical columns, so its terms share
-categorical and numeric parts.
-
-The twelve workloads cover numeric interactions, expression transforms, raw and
-orthogonal degree-3 polynomials, categorical encoding, integer encoding,
-numeric-by-categorical interactions, and categorical-by-categorical interactions.
-Categorical and integer encoding each retain string and native-categorical inputs
-because they exercise different code paths.
-The `fixed_effects` workload combines numeric controls, their interaction, and a
-log transform with firm and year-by-group fixed effects:
-`y ~ a*b + log(a) | firm + year:g1`. The panel-like inputs contain up to 10,000
-string-valued firms and 20 numeric calendar years. Fixed-effect output shapes are
-recorded alongside the dependent and independent shapes.
-
-The two polynomial workloads produce four right-hand columns including the
-intercept. Nulls, NaN, and infinities produce null polynomial rows and are excluded
-from orthogonal fitting. Provide at least four distinct finite training values;
-the quick run below uses 1,000 rows. Higher degrees and polynomial interaction
-combinations can be benchmarked separately when investigating those operations.
+The arguments are the number of rows and of measured samples (defaults: 1000000 and 10).
+The result is JSON with the raw samples in milliseconds, the output shapes and the
+configuration. This prints the mean of each workload:
 
 ```sh
-POLARS_MAX_THREADS=1 cargo bench --locked --bench benchmark -- 1000 2 > /tmp/bench.json
-cargo run --locked --example compare_benchmarks -- - /tmp/bench.json
+POLARS_MAX_THREADS=1 cargo bench --locked --bench benchmark -- 1000000 10 > /tmp/bench.json
+jq -r '.samples | group_by([.formula, .operation])[]
+  | [.[0].formula, .[0].operation, (map(.elapsed_ms) | add / length)] | @tsv' /tmp/bench.json
 ```
 
-The workflow discovers workloads through the runner's JSON output. New workloads
-appear as added and old workloads as removed, without percentage changes.
+Creating the data, one warm-up run, inspecting the output and dropping the results
+aren't timed. `transform` reuses a model that was fitted before.
+
+## Workloads
+
+Each formula is measured for parsing plus fitting, and for transforming with a fitted
+model. Both include building the design matrix. 90% of the rows are fully finite. The
+others contain nulls, NaN or infinities.
+
+- `categorical` applies `C` to a string column, `integer` encodes it as a fixed effect.
+  Their `_native` counterparts use a categorical copy of the same column, because that
+  takes a different code path. The copy is made during setup.
+- `mixed_interactions` expands to every interaction of two numeric and two categorical
+  columns, so its terms share categorical and numeric parts.
+- `fixed_effects` combines numeric controls, their interaction and a log transform with
+  firm and year-by-group fixed effects. There are up to 10,000 firms and 20 years.
+- The two polynomial workloads produce null rows for nulls, NaN and infinities. They
+  need at least four distinct finite values.
