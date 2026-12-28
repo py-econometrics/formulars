@@ -27,7 +27,7 @@ Polars not to use its thread pool. Creating the data, fitting the model for `tra
 one warm-up run and dropping the results aren't counted.
 
 The Benchmarks workflow compares each pull request's merge commit with its exact base
-(the merge commit's first parent) and fails if a workload needs over 10% more
+(the merge commit's first parent) and fails if a workload needs over 2% more
 instructions. Manual runs accept any two revisions. Choose the same revision twice for a
 control run. If the base doesn't have this benchmark, or uses another version of
 Gungraun, the workflow only reports the candidate.

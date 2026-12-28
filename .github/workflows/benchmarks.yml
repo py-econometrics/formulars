@@ -27,9 +27,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      # Shared, so that the dependencies are only compiled once
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       GUNGRAUN_HOME: ${{ github.workspace }}/gungraun
       GUNGRAUN_PARALLEL: auto
-      MAX_INCREASE: 10%
+      # Polars' random hash seeds can change a count by about 1%
+      MAX_INCREASE: 2%
     steps:
       - uses: actions/checkout@v7
         with:
@@ -64,9 +67,7 @@ jobs:
           done
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            base
-            candidate
+          workspaces: candidate -> ../target
       - name: Compare Gungraun versions
         id: gungraun
         shell: bash
@@ -94,28 +95,57 @@ jobs:
           cargo bench --locked --manifest-path base/Cargo.toml --bench instructions -- --save-baseline=base
           echo "COMPARISON=--baseline=base --callgrind-limits=ir=$MAX_INCREASE" >> "$GITHUB_ENV"
       - name: Count candidate
+        id: candidate
         shell: bash
         env:
           CARGO_TERM_COLOR: never
+          GUNGRAUN_SAVE_SUMMARY: json
+          # The summary needs the whole formula
+          GUNGRAUN_TRUNCATE_DESCRIPTION: "no"
         run: |
-          cargo bench --locked --manifest-path candidate/Cargo.toml --bench instructions -- $COMPARISON | tee counts.txt
+          # Otherwise Cargo can reuse the base's build of formulars for the candidate
+          cargo clean --locked --release --package formulars --manifest-path candidate/Cargo.toml
+          cargo bench --locked --manifest-path candidate/Cargo.toml --bench instructions -- $COMPARISON
       - name: Publish summary
         if: always()
         shell: bash
+        env:
+          OUTCOME: ${{ steps.candidate.outcome }}
         run: |
+          mkdir -p "$GUNGRAUN_HOME"
+          rows=$(find "$GUNGRAUN_HOME" -name summary.json -exec cat {} + | jq -rs '
+            def millions: . / 1e4 | round | tostring | "\(.[:-2]).\(.[-2:])";
+            def percent: (tonumber * 10 | round) / 10 + 0 | "\(if . > 0 then "+" else "" end)\(.)%";
+            map(. + {formula: (.description | capture("\"(?<formula>.*)\"").formula)})
+            | sort_by(.formula, .function_name)[]
+            | .profiles[0].data.total as {metrics: {Ir: $count}, $regressions}
+            | [
+                "`\(.formula | gsub("\\|"; "\\|"))`",
+                {parse_and_fit: "Parse + fit", transform: "Transform"}[.function_name],
+                ($count.values.old | if . then millions else "—" end),
+                ($count.values.new | millions),
+                ($count.change | if . then .diff_pct | percent else "—" end),
+                (if $regressions == [] then "" else "Regression" end)
+              ]
+            | "| \(join(" | ")) |"
+          ')
           {
             echo '# Instruction counts'
             echo
             echo "Base: $(git -C base rev-parse HEAD)"
             echo "Candidate: $(git -C candidate rev-parse HEAD)"
             echo
-            if [[ -n "$COMPARISON" ]]; then
-              echo "Each line shows candidate|base. An increase of more than $MAX_INCREASE fails the job."
+            if [[ "$OUTCOME" != success && "$rows" != *Regression* ]]; then
+              echo 'The benchmarks did not finish. See the job log.'
+            elif [[ -n "$COMPARISON" ]]; then
+              echo "Counts are in millions. An increase of more than $MAX_INCREASE fails the job."
             else
-              echo 'Not compared: the base has no instruction counts from the same version of Gungraun.'
+              echo 'Counts are in millions. The base has none from the same version of Gungraun.'
             fi
             echo
-            echo '```text'
-            cat counts.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+            if [[ -n "$rows" ]]; then
+              echo '| Formula | Operation | Base | Candidate | Change | Status |'
+              echo '|---|---|---:|---:|---:|---|'
+              echo "$rows"
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
