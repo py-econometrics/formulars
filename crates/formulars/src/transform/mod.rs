@@ -6,6 +6,7 @@ mod input;
 mod integer;
 mod interaction;
 mod polynomial;
+mod render;
 mod standardize;
 pub mod state;
 

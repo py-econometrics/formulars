@@ -3,6 +3,7 @@ use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError, 
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
+use crate::transform::render::render_scalar;
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
 use polars::prelude::{
@@ -167,7 +168,7 @@ impl CategoricalDefinition {
         match value.as_any_value() {
             AnyValue::String(value) => Self::quoted(value),
             AnyValue::StringOwned(value) => Self::quoted(&value),
-            _ => Self::level_name(value),
+            _ => render_scalar(value),
         }
     }
 
@@ -175,16 +176,6 @@ impl CategoricalDefinition {
     fn quoted(text: &str) -> String {
         let quote = if text.contains('\'') { '"' } else { '\'' };
         format!("{quote}{text}{quote}")
-    }
-
-    fn level_name(level: &Scalar) -> String {
-        match level.as_any_value() {
-            AnyValue::Boolean(true) => "True".into(),
-            AnyValue::Boolean(false) => "False".into(),
-            AnyValue::Float32(value) => format!("{value:?}"),
-            AnyValue::Float64(value) => format!("{value:?}"),
-            value => value.str_value().into_owned(),
-        }
     }
 
     /// Converts a level named by `parameter` to the input dtype.
@@ -319,8 +310,7 @@ impl CategoricalDefinition {
         // A bin can't be named like an unbinned level
         for (name, _) in bins {
             if (0..levels.len()).any(|index| {
-                level_bins[index].is_none()
-                    && Self::level_name(&fitted_levels[index]) == name.as_str()
+                level_bins[index].is_none() && render_scalar(&fitted_levels[index]) == name.as_str()
             }) {
                 return Err(TransformError::InvalidParameter(format!(
                     "bin '{name}' has the same name as an unbinned level"
@@ -409,7 +399,7 @@ impl TransformDefinition for CategoricalDefinition {
         let ComponentKey::Scalar(label) = key else {
             unreachable!("the columns of a categorical have scalar keys");
         };
-        format!("`{}`", Self::level_name(label).replace('`', "``"))
+        format!("`{}`", render_scalar(label).replace('`', "``"))
     }
 }
 
@@ -656,7 +646,8 @@ impl CategoricalState {
 mod tests {
     use crate::{BuiltFormula, ColumnSelection, ModelError};
     use polars::prelude::{
-        CategoricalPhysical, Categories, Column, DataFrame, DataType, FrozenCategories, df,
+        CategoricalPhysical, Categories, Column, DataFrame, DataType, FrozenCategories, IntoColumn,
+        NamedFrom, Series, StructChunked, df,
     };
 
     fn fit(source: &str, data: &DataFrame) -> Result<BuiltFormula, ModelError> {
@@ -701,13 +692,28 @@ mod tests {
     }
 
     #[test]
-    fn float_levels_are_named_in_full() {
+    fn levels_are_named_in_full() {
+        let decimal = Column::new("x".into(), ["1000.10"]);
+        let list = Series::new("".into(), ["a", "b\", \"c", "d", "e"]);
+        let field = Series::new("field".into(), [0.123_456_71]);
+        let structs = StructChunked::from_series("x".into(), 1, [field].iter()).unwrap();
+        let bytes = "a".repeat(100);
         for (x, expected) in [
             (
                 Column::new("x".into(), [123_456_789.125_f64]),
                 "123456789.125",
             ),
             (Column::new("x".into(), [16_777_216_f32]), "16777216.0"),
+            (decimal.cast(&DataType::Decimal(10, 2)).unwrap(), "1000.10"),
+            (
+                Column::new("x".into(), [list]),
+                r#"["a", "b\", \"c", "d", "e"]"#,
+            ),
+            (structs.into_column(), "{0.12345671}"),
+            (
+                Column::new("x".into(), [bytes.as_bytes()]),
+                &format!("b\"{bytes}\""),
+            ),
         ] {
             let model = fit("C(x)", &x.into_frame()).unwrap();
             assert_eq!(levels(&model), [expected]);
