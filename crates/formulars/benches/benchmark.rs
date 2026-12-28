@@ -59,6 +59,9 @@ fn measure_samples(
         .map(|sample| {
             let start = Instant::now();
             let output = black_box(run());
+            for model in &output {
+                black_box(model.design().expect("valid design"));
+            }
             let elapsed_ms = start.elapsed().as_secs_f64() * 1_000.0;
             // Inspect and drop the output after timing.
             Sample {

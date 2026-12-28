@@ -1,17 +1,15 @@
 use super::codes::{CODE_COLUMN, Codes};
 use super::input::{argument_column_name, output_column_name};
 use super::{ArgumentCount, FactorData, TransformDefinition, TransformError};
-use crate::fit::{Definition, Fit};
+use crate::fit::Definition;
 use polars::prelude::{
-    DataFrame, DataType, Expr, IntoColumn, IntoLazy, PlSmallStr, PolarsResult, UInt32Chunked, col,
-    lit, when,
+    Column, DataFrame, DataType, IntoColumn, IntoLazy, PlSmallStr, PolarsResult, UInt32Chunked, col,
 };
 use polars_arrow::array::PrimitiveArray;
 use polars_arrow::bitmap::Bitmap;
 use polars_arrow::compute::utils::combine_validities_and;
 use polars_arrow::datatypes::ArrowDataType;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InteractionDefinition;
@@ -51,76 +49,26 @@ impl InteractionState {
         })
     }
 
-    /// Construct products of `left` and `right` for selected `columns`
-    pub(super) fn products(
-        &self,
-        left: &FactorData,
-        right: &FactorData,
-        columns: &BTreeSet<usize>,
-    ) -> Result<DataFrame, TransformError> {
-        let [left_columns, right_columns] = [left, right].map(FactorData::columns);
-        // Get faster multiplication by removing validity mask (before re-applying it at the end)
-        let validities = left_columns
-            .iter()
-            .chain(right_columns)
-            .map(|column| column.get()?.rechunk_validity())
-            .collect::<Vec<_>>();
-        let inputs = left_columns
-            .iter()
-            .chain(right_columns)
-            .zip(&validities)
+    /// The products of each column in `left` with each column in `right`
+    fn products(&self, left: &[Column], right: &[Column]) -> Result<DataFrame, TransformError> {
+        let columns = left.iter().chain(right);
+        let inputs = columns
             .enumerate()
-            .filter_map(|(index, (column, validity))| {
-                let column = column.get()?;
-                let column = match validity {
-                    Some(_) => column
-                        .as_materialized_series()
-                        .with_validity(None)
-                        .into_column(),
-                    None => column.clone(),
-                };
-                Some(column.with_name(argument_column_name(index)))
-            })
-            .collect();
-        // The columns of an argument with codes are indicator columns
-        let [left_indicates, right_indicates] =
-            [left, right].map(|argument| argument.codes().is_some());
-        let (products, factors): (Vec<_>, Vec<_>) = self
+            .map(|(index, column)| column.clone().with_name(argument_column_name(index)));
+        let products = self
             .argument_columns()
             .enumerate()
-            .filter(|(position, _)| columns.contains(position))
-            .map(|(position, (left, right))| {
-                let indices = [left, left_columns.len() + right];
-                let [left, right] = indices.map(|index| col(argument_column_name(index)));
-                let product = match (left_indicates, right_indicates) {
-                    (true, false) => indicator_product(left, right),
-                    (false, true) => indicator_product(right, left),
-                    _ => left.cast(DataType::Float64) * right.cast(DataType::Float64),
-                };
-                (product.alias(output_column_name(position)), indices)
+            .map(|(position, (left_index, right_index))| {
+                let [left, right] = [left_index, left.len() + right_index]
+                    .map(|index| col(argument_column_name(index)).cast(DataType::Float64));
+                (left * right).alias(output_column_name(position))
             })
-            .unzip();
+            .collect::<Vec<_>>();
         // Polars evaluates the expressions of one selection in parallel
-        let frame = DataFrame::new_infer_height(inputs)?
+        Ok(DataFrame::new_infer_height(inputs.collect())?
             .lazy()
             .select(products)
-            .collect()?;
-        let products = frame
-            .columns()
-            .iter()
-            .zip(factors)
-            .map(|(product, [left, right])| {
-                match combine_validities_and(validities[left].as_ref(), validities[right].as_ref())
-                {
-                    Some(validity) => product
-                        .as_materialized_series()
-                        .with_validity(Some(validity))
-                        .into_column(),
-                    None => product.clone(),
-                }
-            })
-            .collect();
-        Ok(DataFrame::new_infer_height(products)?)
+            .collect()?)
     }
 }
 
@@ -203,13 +151,6 @@ fn decode_joint_code(joint: u64, right_count: u64) -> (u64, u64) {
     (joint / right_count, joint % right_count)
 }
 
-fn indicator_product(indicator: Expr, values: Expr) -> Expr {
-    let values = values.cast(DataType::Float64);
-    when(indicator)
-        .then(values.clone())
-        .otherwise(values * lit(0.0))
-}
-
 fn fit_combinations(left: &Codes, right: &Codes) -> Result<InteractionState, TransformError> {
     let observed = observed_joint_codes(left, right)?;
     // Partition into combinations of codes that are kept by both the left and the right side
@@ -244,20 +185,6 @@ impl TransformDefinition for InteractionDefinition {
 
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(2)
-    }
-}
-
-impl Fit<InteractionDefinition, InteractionState> {
-    pub(crate) fn build_products(
-        &self,
-        arguments: &[&FactorData],
-        columns: &BTreeSet<usize>,
-    ) -> Result<DataFrame, TransformError> {
-        let state = self.fitted_state()?;
-        let [left, right] = arguments else {
-            unreachable!("an interaction has two arguments");
-        };
-        state.products(left, right, columns)
     }
 }
 
@@ -301,9 +228,16 @@ impl Definition<InteractionState> for InteractionDefinition {
                 });
                 Ok(combination_codes(left_codes, right_codes, observed, *kept)?.into())
             }
-            InteractionState::Mixed { .. } => {
-                Ok(FactorData::unbuilt(None, state.argument_columns().count()))
-            }
+            InteractionState::Mixed { .. } => match left.codes() {
+                // The categorical part of a term is the left argument
+                Some(codes) => {
+                    let values = right.values().iter();
+                    let values = values.map(|column| column.cast(&DataType::Float64));
+                    let values = values.collect::<PolarsResult<_>>()?;
+                    Ok(FactorData::new(Some(codes.clone()), values))
+                }
+                None => Ok(state.products(left.values(), right.values())?.into()),
+            },
         }
     }
 }
