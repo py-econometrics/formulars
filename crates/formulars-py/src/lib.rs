@@ -11,9 +11,9 @@ use std::sync::Arc;
 mod _formulars {
     #[pymodule_export]
     use super::{
-        BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFixedEffect, FittedTerm,
-        FixedEffect, FixedEffectEncoding, Formula, FormulaColumn, Formulas, Role, Term,
-        TransformCall, TransformState, parse, parse_many,
+        BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFixedEffect, FittedFormula,
+        FittedFormulas, FittedTerm, FixedEffect, FixedEffectEncoding, Formula, FormulaColumn,
+        Formulas, Role, Term, TransformCall, TransformState, parse, parse_many,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -163,6 +163,122 @@ impl Formulas {
 }
 
 #[pyclass(frozen, module = "formulars")]
+struct FittedFormulas {
+    inner: formulars::FittedFormulas,
+}
+
+#[pymethods]
+impl FittedFormulas {
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        repr(
+            py,
+            "FittedFormulas",
+            self.inner.iter().map(|model| model.formula().to_string()),
+            true,
+        )
+    }
+
+    fn __len__(&self) -> usize {
+        self.inner.len()
+    }
+
+    fn __getitem__(&self, key: FormulaKey) -> PyResult<FittedFormula> {
+        let inner = match &key {
+            FormulaKey::Index(index) => position(*index, self.inner.len())
+                .and_then(|index| self.inner.iter().nth(index))
+                .ok_or_else(|| PyIndexError::new_err("model index out of range"))?,
+            FormulaKey::Formula(source) => self
+                .inner
+                .get_by_str(source)
+                .map_err(syntax_error)?
+                .ok_or_else(|| PyKeyError::new_err(source.clone()))?,
+        };
+        let inner = inner.clone();
+        Ok(FittedFormula { inner })
+    }
+
+    fn transform(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<BuiltFormulas> {
+        let data = read_columns(data, &self.inner.input_names())?;
+        py.detach(|| self.inner.transform(&data))
+            .map(|inner| BuiltFormulas { inner })
+            .map_err(value_error)
+    }
+
+    fn select(&self, roles: RoleSelection) -> PyResult<Self> {
+        let roles = roles.into_roles();
+
+        self.inner
+            .select(&roles)
+            .map(|inner| Self { inner })
+            .map_err(selection_error)
+    }
+}
+
+#[pyclass(frozen, module = "formulars")]
+struct FittedFormula {
+    inner: formulars::FittedFormula,
+}
+
+#[pymethods]
+impl FittedFormula {
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        repr(
+            py,
+            "FittedFormula",
+            [self.inner.formula().to_string()],
+            false,
+        )
+    }
+
+    #[getter]
+    fn formula(&self) -> String {
+        self.inner.formula().to_string()
+    }
+
+    fn transform(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<BuiltFormula> {
+        let data = read_columns(data, &self.inner.input_names())?;
+        py.detach(|| self.inner.transform(&data))
+            .map(|inner| BuiltFormula { inner })
+            .map_err(value_error)
+    }
+
+    fn select(&self, roles: RoleSelection) -> PyResult<Self> {
+        let roles = roles.into_roles();
+
+        self.inner
+            .select(&roles)
+            .map(|inner| Self { inner })
+            .map_err(selection_error)
+    }
+
+    fn select_terms(&self, source: &str, role: Role) -> PyResult<Self> {
+        self.inner
+            .select_terms(source, role.into())
+            .map(|inner| Self { inner })
+            .map_err(selection_error)
+    }
+
+    fn children(&self, role: Role) -> FittedFormulas {
+        FittedFormulas {
+            inner: self.inner.children(role.into()),
+        }
+    }
+
+    fn columns<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
+        let columns = self.inner.columns(role.into()).map_err(selection_error)?;
+
+        PyTuple::new(py, columns.map(FormulaColumn::from).collect::<Vec<_>>())
+    }
+
+    fn terms<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
+        PyTuple::new(
+            py,
+            self.inner.terms(role.into()).iter().map(FittedTerm::from),
+        )
+    }
+}
+
+#[pyclass(frozen, module = "formulars")]
 struct BuiltFormulas {
     inner: formulars::BuiltFormulas,
 }
@@ -202,6 +318,13 @@ impl BuiltFormulas {
             self.inner.iter().map(|model| model.formula().to_string()),
             true,
         )
+    }
+
+    #[getter]
+    fn fitted(&self) -> FittedFormulas {
+        FittedFormulas {
+            inner: self.inner.fitted(),
+        }
     }
 
     fn __len__(&self) -> usize {
@@ -281,6 +404,13 @@ impl BuiltFormula {
     }
 
     #[getter]
+    fn fitted(&self) -> FittedFormula {
+        FittedFormula {
+            inner: self.inner.fitted().clone(),
+        }
+    }
+
+    #[getter]
     fn formula(&self) -> String {
         self.inner.formula().to_string()
     }
@@ -322,19 +452,6 @@ impl BuiltFormula {
         BuiltFormulas {
             inner: self.inner.children(role.into()),
         }
-    }
-
-    fn columns<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
-        let columns = self.inner.columns(role.into()).map_err(selection_error)?;
-
-        PyTuple::new(py, columns.map(FormulaColumn::from).collect::<Vec<_>>())
-    }
-
-    fn terms<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
-        PyTuple::new(
-            py,
-            self.inner.terms(role.into()).iter().map(FittedTerm::from),
-        )
     }
 
     #[getter]

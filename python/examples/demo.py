@@ -42,12 +42,12 @@ categorical_terms = fits["y ~ C(category, omit='a') | firm[x1] + year"].select_t
 )
 
 # Inspect metadata of materialized columns
-for term in interaction_terms.terms(role=formulars.Role.Independent):
+for term in interaction_terms.fitted.terms(role=formulars.Role.Independent):
     print("Factors:", term.factors)
     print("Columns:", [column.name for column in term.columns])
 
 design = categorical_terms.design()
-for term in categorical_terms.terms(role=formulars.Role.Independent):
+for term in categorical_terms.fitted.terms(role=formulars.Role.Independent):
     for factor in term.factors:
         print(factor)
 
