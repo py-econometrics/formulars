@@ -95,6 +95,8 @@ jobs:
           echo "COMPARISON=--baseline=base --callgrind-limits=ir=$MAX_INCREASE" >> "$GITHUB_ENV"
       - name: Count candidate
         shell: bash
+        env:
+          CARGO_TERM_COLOR: never
         run: |
           cargo bench --locked --manifest-path candidate/Cargo.toml --bench instructions -- $COMPARISON | tee counts.txt
       - name: Publish summary
