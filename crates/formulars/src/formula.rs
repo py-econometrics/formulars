@@ -2353,8 +2353,8 @@ mod tests {
             for (model, source) in together.iter().zip(sources) {
                 let alone = crate::parse(source).unwrap();
                 let alone = alone.fit(&data, ColumnSelection::FullRank).unwrap();
-                let alone = alone.iter().next().unwrap().frame().unwrap();
-                assert_eq!(model.frame().unwrap(), alone, "{source}");
+                let alone = alone.iter().next().unwrap().design().unwrap();
+                assert_eq!(model.design().unwrap(), alone, "{source}");
             }
         }
     }

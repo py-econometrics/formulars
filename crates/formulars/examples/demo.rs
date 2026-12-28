@@ -37,7 +37,7 @@ fn main() {
             (Role::FixedEffect, "Fixed effects"),
         ] {
             let selected = fit.select(&[role]).expect("role exists in the formula");
-            println!("{label}:\n{}", selected.frame().expect("valid frame"));
+            println!("{label}:\n{}", selected.design().expect("valid design"));
         }
     }
 }

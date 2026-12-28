@@ -148,13 +148,13 @@ def test_fixed_effects_keep_their_order(data):
 def test_formula_that_reads_no_column_keeps_the_number_of_rows(data):
     (model,) = formulars.parse("0 ~ 1").fit(data)
 
-    assert model.frame().height == 3
+    assert model.design().height == 3
 
 
 def test_frame_of_a_transformed_collection_has_the_new_rows(data):
     models = formulars.parse("y ~ x - 1").fit(data)
     transformed = models.transform(data.tail(1))
-    assert_frame_equal(transformed[0].frame(), data.tail(1).select("y", "x"))
+    assert_frame_equal(transformed[0].design(), data.tail(1).select("y", "x"))
 
 
 def test_is_valid_returns_a_named_mask():
@@ -172,8 +172,8 @@ def test_is_valid_of_no_formulas_raises_value_error(data):
 
 def test_fit_drops_dependent_columns_unless_disabled(data):
     formulas = formulars.parse("y ~ C(firm)")
-    assert formulas.fit(data)[0].frame().columns == ["y", "1", "C(firm)[`b`]"]
-    assert formulas.fit(data, full_rank=False)[0].frame().width == 4
+    assert formulas.fit(data)[0].design().columns == ["y", "1", "C(firm)[`b`]"]
+    assert formulas.fit(data, full_rank=False)[0].design().width == 4
 
 
 @pytest.mark.parametrize(
@@ -186,8 +186,8 @@ def test_fit_drops_dependent_columns_unless_disabled(data):
 )
 def test_select_accepts_a_role_or_a_sequence(data, roles, expected):
     models = formulars.parse("y ~ x - 1").fit(data)
-    assert models[0].select(roles).frame().columns == expected
-    assert models.select(roles)[0].frame().columns == expected
+    assert models[0].select(roles).design().columns == expected
+    assert models.select(roles)[0].design().columns == expected
 
 
 def test_invalid_role_selections_raise(data):
@@ -201,7 +201,7 @@ def test_invalid_role_selections_raise(data):
 
 def test_select_terms_accepts_role_by_name(data):
     model = formulars.parse("y ~ x + z").fit(data)[0]
-    assert model.select_terms("z", role=Role.Independent).frame().columns == ["z"]
+    assert model.select_terms("z", role=Role.Independent).design().columns == ["z"]
 
 
 @pytest.mark.parametrize(
@@ -252,13 +252,13 @@ def test_changing_a_returned_object_leaves_the_model_unchanged(data):
     call = column.contributions[0].factor.call
     assert call is not None
 
-    model.frame().drop_in_place("y")
+    model.design().drop_in_place("y")
     encoding.codes.drop_in_place("code")
     encoding.levels.drop_in_place("z")
     column.data[0] = True
     call.parameters.clear()
 
-    assert "y" in model.frame().columns
+    assert "y" in model.design().columns
     assert encoding.codes.columns == ["code"]
     assert encoding.levels.columns == ["z"]
     assert column.data.to_list() == [False, True, False]
@@ -287,11 +287,11 @@ def test_roles_can_be_pickled(role):
 
 def test_fitted_formulas_can_be_pickled(data):
     models = formulars.parse(["y ~ x", "y ~ scale(x) + firm"]).fit(data)
-    expected = models[1].frame()
+    expected = models[1].design()
     loaded = pickle.loads(pickle.dumps(models))
-    assert_frame_equal(loaded[1].transform(data).frame(), expected)
+    assert_frame_equal(loaded[1].transform(data).design(), expected)
     model = pickle.loads(pickle.dumps(models[1]))
-    assert_frame_equal(model.transform(data).frame(), expected)
+    assert_frame_equal(model.transform(data).design(), expected)
 
 
 def test_pickling_a_selection_raises_type_error(data):

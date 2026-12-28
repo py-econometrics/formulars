@@ -81,19 +81,19 @@ fn model_shapes(models: &BuiltFormulas) -> Output {
                 left: model
                     .select(&[Role::Dependent])
                     .expect("benchmark has a dependent expression")
-                    .frame()
-                    .expect("valid dependent frame")
+                    .design()
+                    .expect("valid dependent design")
                     .shape(),
                 right: model
                     .select(&[Role::Independent])
                     .expect("benchmark has an independent expression")
-                    .frame()
-                    .expect("valid independent frame")
+                    .design()
+                    .expect("valid independent design")
                     .shape(),
                 fixed_effects: model
                     .select(&[Role::FixedEffect])
                     .ok()
-                    .map(|model| model.frame().expect("valid fixed-effect frame").shape()),
+                    .map(|model| model.design().expect("valid fixed-effect design").shape()),
             })
             .collect(),
     }

@@ -52,7 +52,7 @@ impl BuiltFormula {
         &self.formula
     }
 
-    pub fn frame(&self) -> PolarsResult<DataFrame> {
+    pub fn design(&self) -> Result<DataFrame, ModelError> {
         let columns = self
             .expressions
             .values()
@@ -60,7 +60,7 @@ impl BuiltFormula {
             .cloned()
             .collect();
 
-        DataFrame::new(self.height(), columns)
+        Ok(DataFrame::new(self.height(), columns).map_err(TransformError::from)?)
     }
 
     /// Boolean mask indicating if all materialized values in a row are not null and finite
@@ -476,7 +476,7 @@ mod tests {
     }
 
     fn names(model: &BuiltFormula) -> Vec<PlSmallStr> {
-        model.frame().unwrap().get_column_names_owned()
+        model.design().unwrap().get_column_names_owned()
     }
 
     fn mask(valid: &BooleanChunked) -> Vec<bool> {
@@ -503,7 +503,7 @@ mod tests {
             models
                 .iter()
                 .flat_map(BuiltFormula::with_children)
-                .map(|model| model.frame().unwrap())
+                .map(|model| model.design().unwrap())
                 .map(|frame| (frame.schema().clone(), frame))
                 .collect()
         }
@@ -758,9 +758,9 @@ mod tests {
             let transformed = selected.transform(&input).unwrap();
             assert!(
                 transformed
-                    .frame()
+                    .design()
                     .unwrap()
-                    .equals(&selected.frame().unwrap())
+                    .equals(&selected.design().unwrap())
             );
         }
 
@@ -768,9 +768,9 @@ mod tests {
         fn a_selection_without_columns_keeps_its_rows() {
             let model = fit("y ~ x", &data());
             let selected = model.select_terms("x - x", Role::Independent).unwrap();
-            assert_eq!(selected.frame().unwrap().height(), 4);
+            assert_eq!(selected.design().unwrap().height(), 4);
             let transformed = selected.transform(&data().head(Some(2))).unwrap();
-            assert_eq!(transformed.frame().unwrap().height(), 2);
+            assert_eq!(transformed.design().unwrap().height(), 2);
         }
 
         #[test]
@@ -838,7 +838,7 @@ mod tests {
             let selected = models.select(&[Role::Independent]).unwrap();
             let input = data().select(["x"]).unwrap();
             let transformed = selected.transform(&input).unwrap();
-            let frame = transformed.iter().next().unwrap().frame().unwrap();
+            let frame = transformed.iter().next().unwrap().design().unwrap();
             assert!(frame.equals(&input));
         }
 
@@ -896,7 +896,7 @@ mod tests {
                 (&model, 2),
                 (&model.transform(&data().head(Some(1))).unwrap(), 1),
             ] {
-                assert_eq!(model.frame().unwrap().shape(), (height, 0));
+                assert_eq!(model.design().unwrap().shape(), (height, 0));
                 assert_eq!(mask(&model.is_valid().unwrap()), vec![true; height]);
             }
         }
@@ -970,7 +970,7 @@ mod tests {
             for model in [&model, &model.transform(&data).unwrap()] {
                 let expected = [true, false, false, false, false, true];
                 assert_eq!(mask(&model.is_valid().unwrap()), expected);
-                assert_eq!(model.frame().unwrap().height(), 6);
+                assert_eq!(model.design().unwrap().height(), 6);
             }
         }
 
@@ -985,7 +985,7 @@ mod tests {
             )
             .unwrap();
             for model in [&model, &model.transform(&data).unwrap()] {
-                assert!(model.frame().unwrap().equals_missing(&expected));
+                assert!(model.design().unwrap().equals_missing(&expected));
             }
         }
 
@@ -1065,7 +1065,7 @@ mod tests {
                 assert_eq!(names(&model).len(), 4, "{source}");
             }
             let model = fit("y ~ center(x) + log(x)", &data);
-            let frame = model.frame().unwrap();
+            let frame = model.design().unwrap();
             let centered = frame.column("center(x)").unwrap().f64().unwrap();
             let expected = [Some(-1.5), Some(-0.5), Some(0.5), Some(1.5), None];
             assert_eq!(centered.iter().collect::<Vec<_>>(), expected);

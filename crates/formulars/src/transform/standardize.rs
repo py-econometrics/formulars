@@ -118,7 +118,7 @@ mod tests {
         let models = models
             .fit(training, ColumnSelection::All)?
             .transform(input)?;
-        let frame = models.iter().next().unwrap().frame().unwrap();
+        let frame = models.iter().next().unwrap().design().unwrap();
         let columns = frame.columns().iter();
         Ok(columns
             .map(|column| column.f64().unwrap().iter().collect())
@@ -161,7 +161,7 @@ mod tests {
         for source in ["center(x)", "scale(x)"] {
             let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
             let models = models.fit(&data, ColumnSelection::All).unwrap();
-            let frame = models.iter().next().unwrap().frame().unwrap();
+            let frame = models.iter().next().unwrap().design().unwrap();
             assert_eq!(frame[0].dtype(), &DataType::Float32, "{source}");
         }
     }

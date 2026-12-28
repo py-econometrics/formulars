@@ -285,8 +285,8 @@ impl BuiltFormula {
         self.inner.formula().to_string()
     }
 
-    fn frame(&self) -> PyResult<PyDataFrame> {
-        self.inner.frame().map(PyDataFrame).map_err(value_error)
+    fn design(&self) -> PyResult<PyDataFrame> {
+        self.inner.design().map(PyDataFrame).map_err(value_error)
     }
 
     fn is_valid(&self) -> PyResult<PySeries> {

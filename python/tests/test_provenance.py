@@ -108,4 +108,4 @@ def test_columns_of_an_absent_role_raise_key_error(data):
 )
 def test_frame_without_columns_keeps_its_height(data):
     model = formulars.parse("y ~ x").fit(data)[0]
-    assert model.select_terms("x - x", Role.Independent).frame().height == 3
+    assert model.select_terms("x - x", Role.Independent).design().height == 3
