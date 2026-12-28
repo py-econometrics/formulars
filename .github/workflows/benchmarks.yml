@@ -29,7 +29,8 @@ jobs:
     env:
       GUNGRAUN_HOME: ${{ github.workspace }}/gungraun
       GUNGRAUN_PARALLEL: auto
-      MAX_INCREASE: 10%
+      # Polars' random hash seeds can change a count by about 1%
+      MAX_INCREASE: 2%
     steps:
       - uses: actions/checkout@v7
         with:
