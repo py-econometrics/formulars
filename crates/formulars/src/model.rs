@@ -7,7 +7,7 @@ use crate::formula::{
 use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
 use crate::transform::TransformError;
-use crate::{Formula, FormulaColumn};
+use crate::{FittedFixedEffect, Formula, FormulaColumn};
 use polars::error::{PolarsError, PolarsResult};
 use polars::prelude::{
     BooleanChunked, ChunkFull, DataFrame, Expr, IntoLazy, PlSmallStr, all_horizontal,
@@ -83,6 +83,12 @@ impl BuiltFormula {
         self.expressions
             .get(&role)
             .map_or(&[], BuiltExpression::terms)
+    }
+
+    pub fn fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
+        self.terms(Role::FixedEffect)
+            .iter()
+            .filter_map(BuiltTerm::as_fixed_effect)
     }
 
     pub(crate) fn build(
@@ -341,26 +347,24 @@ fn validity<'a>(
         .into_iter()
         .flat_map(BuiltFormula::with_children)
         .flat_map(|formula| formula.expressions.values())
-        .flat_map(|expression| expression.columns())
+        .flat_map(|expression| expression.columns().zip(expression.frame().columns()))
         // Columns of the same name have the same values
-        .filter(|column| seen.insert(column.data().name()))
-        .map(|column| {
+        .filter(|(column, _)| seen.insert(column.name()))
+        .map(|(column, data)| {
             let factor = column.term().as_factor();
             let is_variable = factor.is_some_and(|factor| factor.column().is_some());
-            let column = column.data();
-            let name = column.name().clone();
+            let name = data.name().clone();
             let check = if is_variable {
                 // A variable's non-null values are guaranteed to be finite
                 debug_assert!(
-                    !column.dtype().is_float()
-                        || column.is_finite().is_ok_and(|finite| finite.all()),
+                    !data.dtype().is_float() || data.is_finite().is_ok_and(|finite| finite.all()),
                     "the variable `{name}` has a non-null value that isn't finite"
                 );
                 Expr::Column(name).is_not_null()
             } else {
                 column_validity(name, false)
             };
-            (column.clone(), check)
+            (data.clone(), check)
         })
         .unzip();
     if checks.is_empty() {
@@ -583,8 +587,7 @@ mod tests {
         use crate::FittedFixedEffect;
 
         fn fixed_effect(model: &BuiltFormula) -> FittedFixedEffect {
-            let term = &model.terms(Role::FixedEffect)[0];
-            term.as_fixed_effect().unwrap()
+            model.fixed_effects().next().unwrap()
         }
 
         fn codes(effect: &FittedFixedEffect) -> Vec<Option<u32>> {

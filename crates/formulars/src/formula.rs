@@ -1374,17 +1374,12 @@ impl BuiltTerm {
     }
 
     pub fn columns(&self) -> impl Iterator<Item = FormulaColumn<'_>> {
-        self.columns
-            .iter()
-            .zip(self.fitted.selected_columns())
-            .map(|(data, (term, metadata))| FormulaColumn {
-                data,
-                term,
-                metadata,
-            })
+        self.fitted
+            .selected_columns()
+            .map(|(term, metadata)| FormulaColumn { term, metadata })
     }
 
-    pub fn as_fixed_effect(&self) -> Option<FittedFixedEffect> {
+    pub(crate) fn as_fixed_effect(&self) -> Option<FittedFixedEffect> {
         let grouped = self.fitted.term.as_factor()?.call()?;
         let encoder = grouped.inputs().next()?.call()?;
         // Get specialized IntegerEncodingState instead of generic TransformState
@@ -1492,14 +1487,13 @@ impl BuiltExpression {
 
 #[derive(Clone, Copy, Debug)]
 pub struct FormulaColumn<'a> {
-    data: &'a Column,
     term: &'a Term,
     metadata: &'a ColumnMetadata,
 }
 
 impl<'a> FormulaColumn<'a> {
-    pub fn data(&self) -> &'a Column {
-        self.data
+    pub fn name(&self) -> &'a str {
+        &self.metadata.name
     }
 
     pub fn term(&self) -> &'a Term {
@@ -2080,10 +2074,7 @@ mod tests {
         let model = fit("0 ~ x + C(g):C(h):poly(x, 2) - 1", &data);
         for column in model.columns(Role::Independent).unwrap() {
             let parts = column.contributions().map(FactorContribution::render);
-            assert_eq!(
-                column.data().name().as_str(),
-                parts.collect::<Vec<_>>().join(":")
-            );
+            assert_eq!(column.name(), parts.collect::<Vec<_>>().join(":"));
         }
     }
 
