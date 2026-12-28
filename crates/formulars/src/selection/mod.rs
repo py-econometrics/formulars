@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use polars::prelude::PlSmallStr;
 use serde::{Deserialize, Serialize};
 
-use crate::formula::{ColumnMetadata, ComponentKey, Factor, FittedTerm, FixedEffect, Term};
-use crate::selection::rank::{Absorbed, Function, greedy_basis};
+use crate::formula::{ColumnMetadata, ComponentKey, Factor, FittedTerm, FixedEffect};
+use crate::selection::rank::{Absorbed, Function, greedy_basis, relations};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ColumnSelection {
@@ -25,8 +25,7 @@ impl ColumnSelection {
         match self {
             Self::All => terms,
             Self::FullRank => {
-                let columns = terms.iter().flat_map(FittedTerm::selected_columns);
-                let kept = full_rank(columns, fixed_effects);
+                let kept = full_rank(&terms, fixed_effects);
                 let terms = terms.into_iter();
                 terms.map(|term| term.select_columns(&kept)).collect()
             }
@@ -34,22 +33,28 @@ impl ColumnSelection {
     }
 }
 
-fn full_rank<'a>(
-    columns: impl Iterator<Item = (&'a Term, &'a ColumnMetadata)>,
-    fixed_effects: &[FixedEffect],
-) -> BTreeSet<PlSmallStr> {
+fn full_rank(terms: &[FittedTerm], fixed_effects: &[FixedEffect]) -> BTreeSet<PlSmallStr> {
     let mut variables = Variables::default();
-    let mut candidates = columns
+    let relations = terms
+        .iter()
+        .flat_map(|term| {
+            let columns = term.all_columns().iter();
+            let functions = columns.map(|metadata| variables.function(metadata));
+            relations(&functions.collect::<Vec<_>>())
+        })
+        .collect::<Vec<_>>();
+    let mut candidates = terms
+        .iter()
+        .flat_map(FittedTerm::selected_columns)
         .enumerate()
         .map(|(position, (term, metadata))| {
-            let (function, reference_levels) = variables.function(metadata);
             let priority = (
                 term.factors().len(),
                 term.render(),
-                reference_levels,
+                reference_levels(metadata),
                 position,
             );
-            (priority, &metadata.name, function)
+            (priority, &metadata.name, variables.function(metadata))
         })
         .collect::<Vec<_>>();
     candidates.sort_unstable_by(|(left, ..), (right, ..)| left.cmp(right));
@@ -61,10 +66,21 @@ fn full_rank<'a>(
         .into_iter()
         .map(|(_, name, function)| (name, function))
         .unzip();
-    greedy_basis(&functions, &absorbed)
+    greedy_basis(&functions, &relations, &absorbed)
         .into_iter()
         .map(|index| names[index].clone())
         .collect()
+}
+
+/// The number of factors for which the column holds the reference level
+fn reference_levels(metadata: &ColumnMetadata) -> usize {
+    let contributions = metadata.contributions().iter();
+    contributions
+        .filter(|contribution| {
+            let categorical = contribution.factor().as_categorical();
+            categorical.is_some_and(|(_, state)| contribution.levels().contains(&state.reference()))
+        })
+        .count()
 }
 
 #[derive(Default)]
@@ -74,17 +90,14 @@ struct Variables<'a> {
 }
 
 impl<'a> Variables<'a> {
-    fn function(&mut self, metadata: &'a ColumnMetadata) -> (Function, usize) {
+    fn function(&mut self, metadata: &'a ColumnMetadata) -> Function {
         let mut function = Function::one();
-        let mut reference_levels = 0;
         for contribution in metadata.contributions() {
             let (factor, key) = (contribution.factor(), contribution.key());
             let factor_function = match factor.as_categorical() {
-                Some((input, state)) => {
-                    let levels = contribution.levels();
-                    reference_levels += usize::from(levels.contains(&state.reference()));
+                Some((input, _)) => {
                     let variable = position(&mut self.categorical, input, |other| *other == input);
-                    Function::levels(variable, state.level_count(), levels)
+                    Function::levels(variable, contribution.levels())
                 }
                 None => Function::unknown(position(&mut self.opaque, (factor, key), |opaque| {
                     *opaque == (factor, key)
@@ -92,10 +105,10 @@ impl<'a> Variables<'a> {
             };
             function = &function * &factor_function;
         }
-        (function, reference_levels)
+        function
     }
 
-    /// The basis elements that `effect` absorbs
+    /// The generators that `effect` absorbs
     fn absorbed(&self, effect: &FixedEffect) -> Absorbed {
         Absorbed {
             variables: positions(&self.categorical, |variable| {
@@ -278,6 +291,51 @@ mod tests {
             ),
         ] {
             assert_eq!(full_rank(source), expected, "{source}");
+        }
+    }
+
+    #[test]
+    fn columns_are_independent_in_the_observed_combinations() {
+        // `s` and `w` are only observed together, so their columns are equal
+        let data = polars::df!(
+            "y" => [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            "a" => ["p", "p", "q", "q", "r", "r", "s", "s"],
+            "b" => ["u", "v", "u", "v", "u", "u", "w", "w"],
+        )
+        .unwrap();
+        let main_effects_first = [
+            "1",
+            "C(a)[`q`]",
+            "C(a)[`r`]",
+            "C(a)[`s`]",
+            "C(b)[`v`]",
+            "C(a)[`q`]:C(b)[`v`]",
+        ];
+        for (source, expected) in [
+            ("y ~ C(a)*C(b)", &main_effects_first[..]),
+            // The bin is observed with `v`, but `r` still isn't
+            (
+                "y ~ C(a)*C(b) + C(a, bin={'pr': ['p', 'r']}):C(b)",
+                &main_effects_first,
+            ),
+            // The omitted level is observed, too
+            (
+                "y ~ C(a, omit='p')*C(b) - 1",
+                &[
+                    "C(a, omit='p')[`q`]",
+                    "C(a, omit='p')[`r`]",
+                    "C(a, omit='p')[`s`]",
+                    "C(b)[`u`]",
+                    "C(b)[`v`]",
+                    "C(a, omit='p')[`q`]:C(b)[`v`]",
+                ],
+            ),
+            ("y ~ C(a):C(b) | a + b", &["C(a)[`q`]:C(b)[`v`]"]),
+        ] {
+            let models = crate::parse(source).unwrap();
+            let models = models.fit(&data, ColumnSelection::FullRank).unwrap();
+            let model = models.iter().next().unwrap();
+            assert_eq!(columns(model, Role::Independent), expected, "{source}");
         }
     }
 
