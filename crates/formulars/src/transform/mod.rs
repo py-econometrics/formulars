@@ -23,7 +23,6 @@ pub(crate) use standardize::StandardizeDefinition;
 use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 
 use crate::fit::{Fit, Mode};
 use crate::formula::ComponentKey;
@@ -49,75 +48,46 @@ pub enum ParameterValue {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FactorData {
-    /// The factor's columns, empty where unbuilt
-    columns: Vec<OnceLock<Column>>,
+    /// Each row's code of a categorical, else `None`
     codes: Option<Codes>,
+    values: Vec<Column>,
 }
 
 impl FactorData {
-    pub(crate) fn new(frame: DataFrame, codes: Option<Codes>) -> Self {
-        Self {
-            columns: frame
-                .into_columns()
-                .into_iter()
-                .map(OnceLock::from)
-                .collect(),
-            codes,
-        }
-    }
-
-    pub(crate) fn unbuilt(codes: Option<Codes>, width: usize) -> Self {
-        Self {
-            columns: vec![OnceLock::new(); width],
-            codes,
-        }
+    pub(crate) fn new(codes: Option<Codes>, values: Vec<Column>) -> Self {
+        Self { codes, values }
     }
 
     pub(crate) fn codes(&self) -> Option<&Codes> {
         self.codes.as_ref()
     }
 
-    pub(crate) fn frame(&self) -> DataFrame {
-        let columns = self
-            .columns
-            .iter()
-            .map(|column| column.get().cloned())
-            .collect::<Option<_>>()
-            .expect("a factor's columns are built before they're read");
-        DataFrame::new_infer_height(columns)
-            .expect("a factor's columns have distinct names and the same height")
-    }
-
-    pub(crate) fn columns(&self) -> &[OnceLock<Column>] {
-        &self.columns
-    }
-
-    pub(crate) fn set_column(&self, position: usize, column: Column) {
-        self.columns[position].get_or_init(|| column);
+    pub(crate) fn values(&self) -> &[Column] {
+        &self.values
     }
 
     pub(crate) fn with_names(self, names: impl IntoIterator<Item = PlSmallStr>) -> Self {
-        let columns = self
-            .columns
-            .into_iter()
-            .zip(names)
-            .map(|(column, name)| match column.into_inner() {
-                Some(column) => OnceLock::from(column.with_name(name)),
-                None => OnceLock::new(),
-            })
-            .collect();
-        Self { columns, ..self }
+        let values = self.values.into_iter().zip(names);
+        let values = values.map(|(column, name)| column.with_name(name));
+        Self {
+            values: values.collect(),
+            ..self
+        }
     }
 
     pub(crate) fn width(&self) -> usize {
-        self.columns.len()
+        match (&self.codes, self.values.len()) {
+            (Some(codes), 0) => codes.kept() as usize,
+            (Some(codes), values) => codes.kept() as usize * values,
+            (None, values) => values,
+        }
     }
 
     pub(crate) fn nullify_rows(&mut self, valid: &Bitmap) {
         if let Some(codes) = &mut self.codes {
             codes.codes = nullify_rows(&codes.codes, valid);
         }
-        for column in self.columns.iter_mut().filter_map(OnceLock::get_mut) {
+        for column in &mut self.values {
             *column = nullify_rows(column, valid);
         }
     }
@@ -134,20 +104,19 @@ fn nullify_rows(column: &Column, valid: &Bitmap) -> Column {
 
 impl From<DataFrame> for FactorData {
     fn from(frame: DataFrame) -> Self {
-        Self::new(frame, None)
+        Self::new(None, frame.into_columns())
     }
 }
 
 impl From<Codes> for FactorData {
     fn from(codes: Codes) -> Self {
-        let width = codes.kept() as usize;
-        Self::unbuilt(Some(codes), width)
+        Self::new(Some(codes), Vec::new())
     }
 }
 
 impl From<Column> for FactorData {
     fn from(column: Column) -> Self {
-        column.into_frame().into()
+        Self::new(None, vec![column])
     }
 }
 
@@ -258,7 +227,7 @@ impl Transform {
     fn input(&self, arguments: &[&FactorData]) -> Result<PreparedInput, TransformError> {
         let inputs = arguments
             .iter()
-            .flat_map(|argument| argument.frame().into_columns())
+            .flat_map(|argument| argument.values().iter().cloned())
             .collect::<Vec<_>>();
         let expected = self.argument_count();
         if !expected.accepts(inputs.len()) {

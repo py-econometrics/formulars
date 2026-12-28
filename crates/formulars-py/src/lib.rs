@@ -285,15 +285,14 @@ impl BuiltFormula {
         self.inner.formula().to_string()
     }
 
-    fn design(&self) -> PyResult<PyDataFrame> {
-        self.inner.design().map(PyDataFrame).map_err(value_error)
+    fn design(&self, py: Python<'_>) -> PyResult<PyDataFrame> {
+        py.detach(|| self.inner.design())
+            .map(PyDataFrame)
+            .map_err(value_error)
     }
 
-    fn is_valid(&self) -> PyResult<PySeries> {
-        self.inner
-            .is_valid()
-            .map(|valid| PySeries(valid.into_series()))
-            .map_err(value_error)
+    fn is_valid(&self) -> PySeries {
+        PySeries(self.inner.is_valid().into_series())
     }
 
     fn transform(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<Self> {
