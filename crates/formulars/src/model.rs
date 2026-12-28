@@ -6,7 +6,7 @@ use crate::formula::{
 use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
 use crate::transform::TransformError;
-use crate::{FittedFixedEffect, Formula, FormulaColumn};
+use crate::{BuiltFixedEffect, Formula, FormulaColumn};
 use polars::error::{PolarsError, PolarsResult};
 use polars::prelude::{BooleanChunked, Column, DataFrame, PlSmallStr, Scalar};
 use rmp_serde::{decode, encode};
@@ -269,11 +269,11 @@ impl BuiltFormula {
         BooleanChunked::from_bitmap("is_valid".into(), self.factors.valid.clone())
     }
 
-    pub fn fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
+    pub fn fixed_effects(&self) -> impl Iterator<Item = BuiltFixedEffect> {
         let terms = self.fitted.terms(Role::FixedEffect).iter();
         terms.filter_map(|term| {
             let factor = self.factors.get(term.term().source()?);
-            FittedFixedEffect::new(term.term(), factor.values())
+            BuiltFixedEffect::new(term.term(), factor.values())
         })
     }
 
@@ -584,13 +584,13 @@ mod tests {
 
     mod fixed_effects {
         use super::*;
-        use crate::FittedFixedEffect;
+        use crate::BuiltFixedEffect;
 
-        fn fixed_effect(model: &BuiltFormula) -> FittedFixedEffect {
+        fn fixed_effect(model: &BuiltFormula) -> BuiltFixedEffect {
             model.fixed_effects().next().unwrap()
         }
 
-        fn codes(effect: &FittedFixedEffect) -> Vec<Option<u32>> {
+        fn codes(effect: &BuiltFixedEffect) -> Vec<Option<u32>> {
             effect.codes().u32().unwrap().iter().collect()
         }
 

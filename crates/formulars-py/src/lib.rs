@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod _formulars {
     #[pymodule_export]
     use super::{
-        BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFixedEffect, FittedFormula,
+        BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFormula,
         FittedFormulas, FittedTerm, FixedEffect, FixedEffectEncoding, Formula, FormulaColumn,
         Formulas, Role, Term, TransformCall, TransformState, parse, parse_many,
     };
@@ -59,9 +59,8 @@ struct Formula {
 impl Formula {
     fn fixed_effect_terms(&self) -> impl Iterator<Item = FixedEffect> {
         self.inner
-            .terms(formulars::Role::FixedEffect)
-            .iter()
-            .filter_map(FixedEffect::new)
+            .fixed_effects()
+            .map(|inner| FixedEffect { inner })
     }
 }
 
@@ -98,7 +97,7 @@ impl Formula {
 
     fn fixed_effect(&self, name: &str) -> PyResult<FixedEffect> {
         self.fixed_effect_terms()
-            .find(|effect| effect.effect().render() == name)
+            .find(|effect| effect.inner.render() == name)
             .ok_or_else(|| PyKeyError::new_err(name.to_owned()))
     }
 }
@@ -487,7 +486,7 @@ impl BuiltFormula {
         PyTuple::new(py, self.iter_fixed_effects().collect::<Vec<_>>())
     }
 
-    fn fixed_effect(&self, name: &str) -> PyResult<FittedFixedEffect> {
+    fn fixed_effect(&self, name: &str) -> PyResult<BuiltFixedEffect> {
         self.iter_fixed_effects()
             .find(|effect| effect.inner.render() == name)
             .ok_or_else(|| PyKeyError::new_err(name.to_owned()))
@@ -495,10 +494,10 @@ impl BuiltFormula {
 }
 
 impl BuiltFormula {
-    fn iter_fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
+    fn iter_fixed_effects(&self) -> impl Iterator<Item = BuiltFixedEffect> {
         self.inner
             .fixed_effects()
-            .map(|inner| FittedFixedEffect { inner })
+            .map(|inner| BuiltFixedEffect { inner })
     }
 }
 
@@ -718,7 +717,8 @@ impl Term {
 
     #[getter]
     fn fixed_effect(&self) -> Option<FixedEffect> {
-        FixedEffect::new(&self.inner)
+        let inner = self.inner.as_fixed_effect()?;
+        Some(FixedEffect { inner })
     }
 }
 
@@ -783,53 +783,39 @@ impl From<formulars::FormulaColumn<'_>> for FormulaColumn {
 #[pyclass(frozen, skip_from_py_object, module = "formulars")]
 #[derive(Clone, Debug)]
 struct FixedEffect {
-    term: formulars::Term,
-}
-
-impl FixedEffect {
-    fn new(term: &formulars::Term) -> Option<Self> {
-        term.as_fixed_effect()
-            .is_some()
-            .then(|| Self { term: term.clone() })
-    }
-
-    fn effect(&self) -> formulars::FixedEffect<'_> {
-        self.term
-            .as_fixed_effect()
-            .expect("`new` only accepts fixed-effect terms")
-    }
+    inner: formulars::FixedEffect,
 }
 
 #[pymethods]
 impl FixedEffect {
     fn __repr__(&self) -> String {
-        self.effect().render()
+        self.inner.render()
     }
 
     #[getter]
     fn group<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        factors_to_python(py, self.effect().group())
+        factors_to_python(py, self.inner.group())
     }
 
     #[getter]
     fn loadings<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        factors_to_python(py, self.effect().loadings())
+        factors_to_python(py, self.inner.loadings())
     }
 
     #[getter]
     fn intercept(&self) -> bool {
-        self.effect().intercept()
+        self.inner.intercept()
     }
 }
 
 #[pyclass(frozen, skip_from_py_object, module = "formulars")]
 #[derive(Clone, Debug)]
-struct FittedFixedEffect {
-    inner: formulars::FittedFixedEffect,
+struct BuiltFixedEffect {
+    inner: formulars::BuiltFixedEffect,
 }
 
 #[pymethods]
-impl FittedFixedEffect {
+impl BuiltFixedEffect {
     fn __repr__(&self) -> String {
         self.inner.render()
     }
@@ -837,7 +823,7 @@ impl FittedFixedEffect {
     #[getter]
     fn effect(&self) -> FixedEffect {
         FixedEffect {
-            term: self.inner.term().clone(),
+            inner: self.inner.effect().clone(),
         }
     }
 

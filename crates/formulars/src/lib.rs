@@ -6,7 +6,7 @@ mod selection;
 mod transform;
 
 pub use self::formula::{
-    ComponentKey, Factor, FactorContribution, FittedFixedEffect, FittedTerm, FixedEffect, Formula,
+    BuiltFixedEffect, ComponentKey, Factor, FactorContribution, FittedTerm, FixedEffect, Formula,
     FormulaColumn, Formulas, Role, Term, TransformCall, ValidationError,
 };
 pub use model::{

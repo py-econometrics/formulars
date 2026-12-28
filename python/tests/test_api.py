@@ -113,7 +113,7 @@ def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
         assert value.intercept is False
 
 
-def test_fitted_fixed_effects_expose_codes_loadings_and_encoding(data):
+def test_built_fixed_effects_expose_codes_loadings_and_encoding(data):
     model = formulars.parse("y ~ 1 | firm[[x]]").fit(data)[0]
     (effect,) = model.fixed_effects
     assert effect.codes.to_list() == [0, 1, 0]
