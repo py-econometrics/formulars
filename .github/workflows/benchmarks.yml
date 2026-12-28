@@ -27,6 +27,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
+      # Shared, so that the dependencies are only compiled once
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
       GUNGRAUN_HOME: ${{ github.workspace }}/gungraun
       GUNGRAUN_PARALLEL: auto
       # Polars' random hash seeds can change a count by about 1%
@@ -65,9 +67,7 @@ jobs:
           done
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            base
-            candidate
+          workspaces: candidate -> ../target
       - name: Compare Gungraun versions
         id: gungraun
         shell: bash
@@ -103,6 +103,8 @@ jobs:
           # The summary needs the whole formula
           GUNGRAUN_TRUNCATE_DESCRIPTION: "no"
         run: |
+          # Otherwise Cargo can reuse the base's build of formulars for the candidate
+          cargo clean --locked --release --package formulars --manifest-path candidate/Cargo.toml
           cargo bench --locked --manifest-path candidate/Cargo.toml --bench instructions -- $COMPARISON
       - name: Publish summary
         if: always()
