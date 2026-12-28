@@ -1844,7 +1844,7 @@ mod tests {
 
     /// The names of the columns on the right-hand side
     fn names(model: &BuiltFormula) -> Vec<&str> {
-        let columns = model.columns(Role::Independent).unwrap();
+        let columns = model.fitted().columns(Role::Independent).unwrap();
         columns.map(|column| column.name()).collect()
     }
 
@@ -1972,7 +1972,7 @@ mod tests {
             polars::df!("x" => [1.0, 2.0, 4.0], "g" => ["a", "a", "b"], "h" => ["u", "v", "v"])
                 .unwrap();
         let model = fit("0 ~ x + C(g):C(h):poly(x, 2) - 1", &data);
-        for column in model.columns(Role::Independent).unwrap() {
+        for column in model.fitted().columns(Role::Independent).unwrap() {
             let parts = column.contributions().map(FactorContribution::render);
             assert_eq!(column.name(), parts.collect::<Vec<_>>().join(":"));
         }
@@ -2342,6 +2342,7 @@ mod tests {
         let data = polars::df!("y" => [1.0], "x" => [2.0]).unwrap();
         assert!(
             fit("y ~ x - x - 1", &data)
+                .fitted()
                 .columns(Role::Independent)
                 .is_err()
         );

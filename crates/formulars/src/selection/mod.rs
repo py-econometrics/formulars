@@ -150,7 +150,7 @@ mod tests {
     }
 
     fn columns(model: &BuiltFormula, role: Role) -> Vec<String> {
-        let columns = model.columns(role).unwrap();
+        let columns = model.fitted().columns(role).unwrap();
         columns.map(|column| column.name().to_string()).collect()
     }
 

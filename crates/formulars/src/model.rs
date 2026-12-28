@@ -16,13 +16,43 @@ use std::sync::Arc;
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Debug)]
-pub(crate) struct FittedFormula {
+pub struct FittedFormula {
     pub(crate) formula: Formula,
     pub(crate) expressions: BTreeMap<Role, FittedExpression>,
     pub(crate) selection: ColumnSelection,
 }
 
 impl FittedFormula {
+    pub fn formula(&self) -> &Formula {
+        &self.formula
+    }
+
+    pub fn columns(
+        &self,
+        role: Role,
+    ) -> Result<impl Iterator<Item = FormulaColumn<'_>>, SelectionError> {
+        Ok(self.expression(role)?.columns())
+    }
+
+    pub fn terms(&self, role: Role) -> &[FittedTerm] {
+        self.expressions
+            .get(&role)
+            .map_or(&[], FittedExpression::terms)
+    }
+
+    pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
+        input_names(&self.all_terms())
+    }
+
+    pub fn transform(&self, data: &DataFrame) -> Result<BuiltFormula, ModelError> {
+        let factors = evaluate_terms(&self.all_terms(), data, Mode::Transform)?;
+
+        Ok(BuiltFormula {
+            fitted: self.clone(),
+            factors: Arc::new(factors),
+        })
+    }
+
     fn expression(&self, role: Role) -> Result<&FittedExpression, SelectionError> {
         self.expressions
             .get(&role)
@@ -30,27 +60,22 @@ impl FittedFormula {
             .ok_or(SelectionError::MissingRole(role))
     }
 
-    /// The formula's terms excluding child formulas
-    fn terms(&self) -> impl Iterator<Item = &FittedTerm> {
-        self.expressions.values().flat_map(FittedExpression::terms)
-    }
-
     /// The formula's terms including child formulas
-    fn all_terms(&self) -> Vec<&FittedTerm> {
+    fn all_terms(&self) -> Vec<&Term> {
+        let terms = self.expressions.values().flat_map(FittedExpression::terms);
         let children = self
             .expressions
             .values()
-            .flat_map(FittedExpression::children)
-            .flat_map(FittedFormula::all_terms);
-        self.terms().chain(children).collect()
+            .flat_map(FittedExpression::children);
+        let children = children.flat_map(FittedFormula::all_terms);
+        terms.map(FittedTerm::term).chain(children).collect()
     }
 
     fn is_full(&self) -> bool {
-        let terms = self.all_terms().into_iter().map(FittedTerm::term);
-        terms.eq(self.formula.all_terms())
+        self.all_terms() == self.formula.all_terms()
     }
 
-    fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
+    pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
         if roles.is_empty() {
             return Err(SelectionError::EmptySelection);
         }
@@ -63,7 +88,7 @@ impl FittedFormula {
         Ok(self.with_expressions(expressions))
     }
 
-    fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
+    pub fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
         let expression = self.expression(role)?;
 
         let query = parse_term(source, role)
@@ -74,12 +99,68 @@ impl FittedFormula {
         Ok(self.with_expressions(BTreeMap::from([(role, selected)])))
     }
 
+    pub fn children(&self, role: Role) -> FittedFormulas {
+        let expression = self.expressions.get(&role).into_iter();
+        let children = expression.flat_map(FittedExpression::children);
+        FittedFormulas {
+            entries: children.cloned().collect(),
+        }
+    }
+
     fn with_expressions(&self, expressions: BTreeMap<Role, FittedExpression>) -> Self {
         Self {
             formula: self.formula.clone(),
             expressions,
             selection: self.selection,
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct FittedFormulas {
+    entries: Vec<FittedFormula>,
+}
+
+impl FittedFormulas {
+    pub fn iter(&self) -> std::slice::Iter<'_, FittedFormula> {
+        self.entries.iter()
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&FittedFormula>> {
+        let formula = parse_one(source)?;
+        Ok(self.iter().find(|fitted| fitted.formula == formula))
+    }
+
+    pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
+        self.iter().flat_map(FittedFormula::input_names).collect()
+    }
+
+    pub fn transform(&self, data: &DataFrame) -> Result<BuiltFormulas, ModelError> {
+        let terms: Vec<&Term> = self.iter().flat_map(FittedFormula::all_terms).collect();
+        let factors = evaluate_terms(&terms, data, Mode::Transform)?;
+
+        Ok(BuiltFormulas::build(self.entries.clone(), factors))
+    }
+
+    pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
+        if roles.is_empty() {
+            return Err(SelectionError::EmptySelection);
+        }
+
+        let entries = self
+            .iter()
+            .map(|fitted| fitted.select(roles))
+            .collect::<Result<_, _>>()?;
+
+        Ok(Self { entries })
     }
 }
 
@@ -97,6 +178,10 @@ impl BuiltFormula {
         }
     }
 
+    pub fn fitted(&self) -> &FittedFormula {
+        &self.fitted
+    }
+
     pub fn formula(&self) -> &Formula {
         &self.fitted.formula
     }
@@ -104,7 +189,9 @@ impl BuiltFormula {
     pub fn design(&self) -> Result<DataFrame, ModelError> {
         let columns = self
             .fitted
-            .terms()
+            .expressions
+            .values()
+            .flat_map(FittedExpression::terms)
             .map(|term| self.data(term))
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -119,22 +206,9 @@ impl BuiltFormula {
         BooleanChunked::from_bitmap("is_valid".into(), self.factors.valid.clone())
     }
 
-    pub fn columns(
-        &self,
-        role: Role,
-    ) -> Result<impl Iterator<Item = FormulaColumn<'_>>, SelectionError> {
-        Ok(self.fitted.expression(role)?.columns())
-    }
-
-    pub fn terms(&self, role: Role) -> &[FittedTerm] {
-        self.fitted
-            .expressions
-            .get(&role)
-            .map_or(&[], FittedExpression::terms)
-    }
-
     pub fn fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
-        self.terms(Role::FixedEffect).iter().filter_map(|term| {
+        let terms = self.fitted.terms(Role::FixedEffect).iter();
+        terms.filter_map(|term| {
             let factor = self.factors.get(term.term().source()?);
             FittedFixedEffect::new(term.term(), factor.values())
         })
@@ -152,22 +226,12 @@ impl BuiltFormula {
         }
     }
 
-    fn all_terms(&self) -> Vec<&Term> {
-        let terms = self.fitted.all_terms().into_iter();
-        terms.map(FittedTerm::term).collect()
-    }
-
     pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
-        input_names(&self.all_terms())
+        self.fitted.input_names()
     }
 
     pub fn transform(&self, data: &DataFrame) -> Result<Self, ModelError> {
-        let factors = evaluate_terms(&self.all_terms(), data, Mode::Transform)?;
-
-        Ok(Self {
-            fitted: self.fitted.clone(),
-            factors: Arc::new(factors),
-        })
+        self.fitted.transform(data)
     }
 
     pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
@@ -179,13 +243,8 @@ impl BuiltFormula {
     }
 
     pub fn children(&self, role: Role) -> BuiltFormulas {
-        let expression = self.fitted.expressions.get(&role).into_iter();
-        let children = expression.flat_map(FittedExpression::children);
-        BuiltFormulas::new(
-            children
-                .map(|child| self.with_fitted(child.clone()))
-                .collect(),
-        )
+        let children = self.fitted.children(role).entries.into_iter();
+        BuiltFormulas::new(children.map(|child| self.with_fitted(child)).collect())
     }
 }
 
@@ -206,6 +265,11 @@ impl BuiltFormulas {
             factors: Arc::clone(&factors),
         });
         Self::new(entries.collect())
+    }
+
+    pub fn fitted(&self) -> FittedFormulas {
+        let entries = self.iter().map(|model| model.fitted.clone()).collect();
+        FittedFormulas { entries }
     }
 
     pub fn iter(&self) -> std::slice::Iter<'_, BuiltFormula> {
@@ -234,24 +298,17 @@ impl BuiltFormulas {
     }
 
     pub fn transform(&self, data: &DataFrame) -> Result<Self, ModelError> {
-        let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
-        let factors = evaluate_terms(&terms, data, Mode::Transform)?;
-
-        let fitted = self.iter().map(|model| model.fitted.clone()).collect();
-        Ok(Self::build(fitted, factors))
+        self.fitted().transform(data)
     }
 
     pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
-        if roles.is_empty() {
-            return Err(SelectionError::EmptySelection);
-        }
-
-        let entries = self
-            .iter()
-            .map(|model| model.select(roles))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        Ok(Self::new(entries))
+        let fitted = self.fitted().select(roles)?.entries;
+        let entries = self.iter().zip(fitted);
+        Ok(Self::new(
+            entries
+                .map(|(model, fitted)| model.with_fitted(fitted))
+                .collect(),
+        ))
     }
 
     pub fn save(&self) -> Result<Vec<u8>, ModelError> {
@@ -265,7 +322,10 @@ impl BuiltFormulas {
             .iter()
             .map(|model| (model.formula().to_string(), model.fitted.selection))
             .collect::<Vec<_>>();
-        let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
+        let terms: Vec<&Term> = self
+            .iter()
+            .flat_map(|model| model.fitted.all_terms())
+            .collect();
 
         let mut output = Vec::new();
         encode::write(&mut output, VERSION)?;
@@ -586,7 +646,7 @@ mod tests {
             )
             .unwrap();
             let model = fit(source, &data);
-            let columns = model.columns(role).unwrap();
+            let columns = model.fitted().columns(role).unwrap();
             columns
                 .map(|column| {
                     column
@@ -623,7 +683,12 @@ mod tests {
         fn contributions_follow_the_factors_of_the_term() {
             let data = df!("y" => [1.0, 2.0], "x" => [3.0, 4.0], "g" => ["a", "b"]).unwrap();
             let model = fit("y ~ C(g):x - 1", &data);
-            let column = model.columns(Role::Independent).unwrap().next().unwrap();
+            let column = model
+                .fitted()
+                .columns(Role::Independent)
+                .unwrap()
+                .next()
+                .unwrap();
             let factors = column
                 .contributions()
                 .map(|part| part.factor().render())
@@ -635,7 +700,7 @@ mod tests {
         fn calls_expose_their_inputs_and_parameters() {
             let data = df!("y" => [1.0, 2.0], "x" => [3.0, 4.0]).unwrap();
             let model = fit("y ~ poly(sub(x, 2), degree=1, raw=true) - 1", &data);
-            let poly = model.terms(Role::Independent)[0].factors()[0]
+            let poly = model.fitted().terms(Role::Independent)[0].factors()[0]
                 .call()
                 .unwrap();
             assert_eq!(poly.name(), "poly");
@@ -798,7 +863,7 @@ mod tests {
                 models.select(&roles).map(|_| ()),
                 model.select(&roles).map(|_| ()),
                 model.select_terms("g", Role::FixedEffect).map(|_| ()),
-                model.columns(Role::FixedEffect).map(|_| ()),
+                model.fitted().columns(Role::FixedEffect).map(|_| ()),
             ] {
                 assert!(matches!(
                     result,
@@ -825,7 +890,7 @@ mod tests {
                     Role::Independent,
                 ),
             ] {
-                assert!(model.terms(role).is_empty());
+                assert!(model.fitted().terms(role).is_empty());
                 assert!(model.children(role).is_empty());
             }
         }
@@ -1070,7 +1135,7 @@ mod tests {
                 "y ~ C(k, omit='c'):log(z)",
             ] {
                 let model = fit(source, &data);
-                let term = model.terms(Role::Independent).last().unwrap();
+                let term = model.fitted().terms(Role::Independent).last().unwrap();
                 assert_eq!(term.columns().count(), 0, "{source}");
                 for model in [&model, &model.transform(&data).unwrap()] {
                     let valid = mask(&model.is_valid());

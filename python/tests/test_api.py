@@ -96,7 +96,8 @@ def test_unfitted_terms_belong_to_a_role():
 
 def test_children_belong_to_a_role(data):
     formulas = formulars.parse("[z ~ x] ~ x")
-    for parent in (formulas[0], formulas.fit(data)[0]):
+    model = formulas.fit(data)[0]
+    for parent in (formulas[0], model, model.fitted):
         assert len(parent.children(Role.Dependent)) == 1
         assert len(parent.children(Role.Independent)) == 0
 
@@ -189,7 +190,7 @@ def test_select_accepts_a_role_or_a_sequence(data, roles, expected):
 
 def test_invalid_role_selections_raise(data):
     models = formulars.parse("y ~ x").fit(data)
-    for target in (models, models[0]):
+    for target in (models, models[0], models.fitted, models[0].fitted):
         with pytest.raises(KeyError):
             target.select(Role.FixedEffect)
         with pytest.raises(ValueError):
@@ -219,7 +220,7 @@ def test_invalid_term_selections_raise(data, arguments, exception):
 
 def test_state_maps_names_to_frames(data):
     model = formulars.parse("y ~ 1 | firm").fit(data)[0]
-    call = model.terms(Role.FixedEffect)[0].factors[0].call
+    call = model.fitted.terms(Role.FixedEffect)[0].factors[0].call
     assert call is not None
     encoder = call.inputs[0].call
     assert encoder is not None
@@ -236,7 +237,7 @@ def test_state_maps_names_to_frames(data):
 
 def test_state_of_a_function_is_empty(data):
     model = formulars.parse("y ~ log(x) - 1").fit(data)[0]
-    call = model.terms(Role.Independent)[0].factors[0].call
+    call = model.fitted.terms(Role.Independent)[0].factors[0].call
     assert call is not None
     assert call.state is not None
     assert len(call.state) == 0
@@ -245,7 +246,7 @@ def test_state_of_a_function_is_empty(data):
 def test_changing_a_returned_object_leaves_the_model_unchanged(data):
     model = formulars.parse("y ~ C(firm, omit='a') | z").fit(data)[0]
     encoding = model.fixed_effects[0].encoding
-    column = model.columns(Role.Independent)[0]
+    column = model.fitted.columns(Role.Independent)[0]
     call = column.contributions[0].factor.call
     assert call is not None
 
@@ -260,6 +261,34 @@ def test_changing_a_returned_object_leaves_the_model_unchanged(data):
     assert encoding.levels.columns == ["z"]
     assert model.design()[column.name].to_list() == [False, True, False]
     assert call.parameters == {"omit": "a"}
+
+
+def test_fitted_formulas_transform_without_the_built_ones(data):
+    source = "y ~ scale(x) + C(firm)"
+    models = formulars.parse(source).fit(data)
+    expected = models[0].design()
+    fitted = models.fitted
+    assert len(fitted) == 1
+    for transformed in (
+        fitted.transform(data)[0],
+        fitted[0].transform(data),
+        fitted[source].transform(data),
+        models[0].fitted.transform(data),
+    ):
+        assert_frame_equal(transformed.design(), expected)
+
+
+def test_a_selected_fitted_formula_needs_only_its_inputs(data):
+    models = formulars.parse("y ~ x - 1 | firm").fit(data)
+    for fitted in (
+        models.select(Role.Independent)[0].fitted,
+        models.fitted.select(Role.Independent)[0],
+        models[0].fitted.select(Role.Independent),
+        models[0].fitted.select_terms("x", role=Role.Independent),
+    ):
+        assert [column.name for column in fitted.columns(Role.Independent)] == ["x"]
+        assert fitted.terms(Role.Dependent) == ()
+        assert fitted.transform(data.select("x")).design().columns == ["x"]
 
 
 def test_fitted_formulas_can_be_copied(data):

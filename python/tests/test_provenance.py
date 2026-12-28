@@ -66,7 +66,7 @@ def test_inputs_are_columns_calls_or_literals(literal, expected):
 def test_level_keys_convert_to_python_values(values, dtype, key_type):
     data = polars.DataFrame({"y": [1.0, 2.0], "g": polars.Series(values, dtype=dtype)})
     model = formulars.parse("y ~ C(g) - 1").fit(data)[0]
-    columns = model.columns(Role.Independent)
+    columns = model.fitted.columns(Role.Independent)
     for column, expected in zip(columns, values, strict=True):
         key = column.contributions[0].key
         assert type(key) is key_type
@@ -78,15 +78,15 @@ def test_level_keys_convert_to_python_values(values, dtype, key_type):
 
 def test_loading_keys_are_tuples(data):
     model = formulars.parse("y ~ 1 | g[x]").fit(data)[0]
-    columns = model.columns(Role.FixedEffect)
+    columns = model.fitted.columns(Role.FixedEffect)
     keys = [column.contributions[0].key for column in columns]
     assert keys == ["group", ("loading", 1)]
 
 
 def test_columns_expose_their_name_term_and_contributions(data):
     model = formulars.parse("y ~ C(g):x - 1").fit(data)[0]
-    (term,) = model.terms(role=Role.Independent)
-    for columns in (term.columns, model.columns(role=Role.Independent)):
+    (term,) = model.fitted.terms(role=Role.Independent)
+    for columns in (term.columns, model.fitted.columns(role=Role.Independent)):
         assert len(columns) == 3
         column = columns[0]
         assert column.name == "C(g)[`a`]:x"
@@ -100,14 +100,14 @@ def test_columns_expose_their_name_term_and_contributions(data):
 def test_columns_have_the_names_and_order_of_the_design(data):
     model = formulars.parse("y ~ x + C(g) | g[x]").fit(data)[0]
     for role in (Role.Dependent, Role.Independent, Role.FixedEffect):
-        names = [column.name for column in model.columns(role)]
+        names = [column.name for column in model.fitted.columns(role)]
         assert names == model.select(role).design().columns
 
 
 def test_columns_of_an_absent_role_raise_key_error(data):
     model = formulars.parse("y ~ x").fit(data)[0]
     with pytest.raises(KeyError):
-        model.columns(Role.FixedEffect)
+        model.fitted.columns(Role.FixedEffect)
 
 
 @pytest.mark.xfail(
