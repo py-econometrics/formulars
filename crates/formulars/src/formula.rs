@@ -1,5 +1,5 @@
 use crate::fit::{Definition, Fit, Mode};
-use crate::model::{BuiltFormula, BuiltFormulas, ModelError};
+use crate::model::{BuiltFormula, BuiltFormulas, FittedFormula, ModelError};
 use crate::parse::{
     FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult, is_identifier_character, parse_scalar,
 };
@@ -1002,44 +1002,39 @@ impl Formula {
         Ok(Self { expressions })
     }
 
-    pub(crate) fn assemble(
+    pub(crate) fn fitted(
         &self,
-        factors: &mut [BuiltFactor],
-        data: &DataFrame,
+        factors: &[&FittedFactor],
         selection: &ColumnSelection,
-    ) -> Result<BuiltFormula, ModelError> {
+    ) -> FittedFormula {
         let fixed_effects = self.fixed_effects().collect::<Vec<_>>();
         let expressions = self
             .expressions
             .iter()
             .map(|(&role, expression)| {
-                let fitted = factors
-                    .iter()
-                    .map(|factor| &factor.fitted)
-                    .collect::<Vec<_>>();
                 let terms = expression
                     .terms
                     .iter()
-                    .map(|term| term.fitted(&fitted))
+                    .map(|term| term.fitted(factors))
                     .collect::<Vec<_>>();
                 let terms = match role {
                     Role::Independent => selection.select(terms, &fixed_effects),
                     Role::Dependent | Role::FixedEffect => selection.select(terms, &[]),
                 };
-                let built = build_terms(factors, terms, data.height())?;
                 let children = expression
                     .children
                     .iter()
-                    .map(|child| child.assemble(factors, data, selection))
-                    .collect::<Result<Vec<_>, ModelError>>()?;
-                let expression =
-                    BuiltExpression::new(data.height(), built, BuiltFormulas::new(children))
-                        .map_err(TransformError::from)?;
-                Ok((role, expression))
+                    .map(|child| child.fitted(factors, selection))
+                    .collect();
+                (role, FittedExpression { terms, children })
             })
-            .collect::<Result<BTreeMap<_, _>, ModelError>>()?;
+            .collect();
 
-        Ok(BuiltFormula::new(self.clone(), expressions, *selection))
+        FittedFormula {
+            formula: self.clone(),
+            expressions,
+            selection: *selection,
+        }
     }
 
     fn collect_terms<'a>(&'a self, output: &mut Vec<&'a Term>) {
@@ -1147,12 +1142,12 @@ impl Formulas {
         // Fit factors once across every formula
         let mut factors = evaluate_terms(&terms, data, Mode::Fit)?;
 
-        let entries = lowered
+        let fitted = fitted_factors(&factors);
+        let formulas = lowered
             .iter()
-            .map(|formula| formula.assemble(&mut factors, data, &selection))
-            .collect::<Result<Vec<_>, ModelError>>()?;
-
-        Ok(BuiltFormulas::new(entries))
+            .map(|formula| formula.fitted(&fitted, &selection))
+            .collect();
+        BuiltFormulas::build(formulas, &mut factors, data.height())
     }
 }
 
@@ -1415,6 +1410,11 @@ impl BuiltTerm {
     }
 }
 
+pub(crate) struct FittedExpression {
+    terms: Vec<FittedTerm>,
+    children: Vec<FittedFormula>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct BuiltExpression {
     terms: Vec<BuiltTerm>,
@@ -1457,23 +1457,22 @@ impl BuiltExpression {
         &self.children
     }
 
-    pub(crate) fn assemble(
-        &self,
+    pub(crate) fn build(
+        fitted: FittedExpression,
         factors: &mut [BuiltFactor],
-        data: &DataFrame,
+        height: usize,
     ) -> Result<Self, ModelError> {
-        let fitted = self.terms.iter().map(|term| term.fitted.clone());
-        let terms = build_terms(factors, fitted.collect(), data.height())?;
-        let children = self
-            .children
-            .iter()
-            .map(|child| child.assemble(factors, data))
-            .collect::<Result<Vec<_>, ModelError>>()?;
+        let terms = build_terms(factors, fitted.terms, height)?;
+        let children = BuiltFormulas::build(fitted.children, factors, height)?;
 
-        Ok(
-            Self::new(data.height(), terms, BuiltFormulas::new(children))
-                .map_err(TransformError::from)?,
-        )
+        Ok(Self::new(height, terms, children).map_err(TransformError::from)?)
+    }
+
+    pub(crate) fn fitted(&self) -> FittedExpression {
+        FittedExpression {
+            terms: self.terms.iter().map(|term| term.fitted.clone()).collect(),
+            children: self.children.iter().map(BuiltFormula::fitted).collect(),
+        }
     }
 
     pub(crate) fn select_terms(&self, query: &Expression) -> Result<Self, SelectionError> {
@@ -1625,6 +1624,10 @@ pub(crate) fn restore_factors(
     let data = DataFrame::new(0, columns).map_err(TransformError::from)?;
     let factors = evaluate_factors(&factors, Vec::new(), &data, Mode::Transform)?;
     Ok((factors, data))
+}
+
+pub(crate) fn fitted_factors(factors: &[BuiltFactor]) -> Vec<&FittedFactor> {
+    factors.iter().map(|factor| &factor.fitted).collect()
 }
 
 fn build_factor(

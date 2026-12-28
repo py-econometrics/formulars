@@ -1,7 +1,8 @@
 use crate::fit::Mode;
 use crate::formula::{
-    BuiltExpression, BuiltFactor, BuiltTerm, Role, Term, ValidationError, column_validity,
-    evaluate_terms, input_names, parse_one, restore_factors, save_factors,
+    BuiltExpression, BuiltFactor, BuiltTerm, FittedExpression, Role, Term, ValidationError,
+    column_validity, evaluate_terms, fitted_factors, input_names, parse_one, restore_factors,
+    save_factors,
 };
 use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
@@ -15,6 +16,12 @@ use rmp_serde::{decode, encode};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub(crate) struct FittedFormula {
+    pub(crate) formula: Formula,
+    pub(crate) expressions: BTreeMap<Role, FittedExpression>,
+    pub(crate) selection: ColumnSelection,
+}
 
 #[derive(Clone, Debug)]
 pub struct BuiltFormula {
@@ -78,22 +85,32 @@ impl BuiltFormula {
             .map_or(&[], BuiltExpression::terms)
     }
 
-    pub(crate) fn assemble(
-        &self,
+    pub(crate) fn build(
+        fitted: FittedFormula,
         factors: &mut [BuiltFactor],
-        data: &DataFrame,
+        height: usize,
     ) -> Result<Self, ModelError> {
-        let expressions = self
+        let expressions = fitted
             .expressions
-            .iter()
-            .map(|(&role, transformed)| {
-                transformed
-                    .assemble(factors, data)
-                    .map(|expression| (role, expression))
+            .into_iter()
+            .map(|(role, expression)| {
+                let expression = BuiltExpression::build(expression, factors, height)?;
+                Ok((role, expression))
             })
             .collect::<Result<BTreeMap<_, _>, ModelError>>()?;
 
-        Ok(Self::new(self.formula.clone(), expressions, self.selection))
+        Ok(Self::new(fitted.formula, expressions, fitted.selection))
+    }
+
+    pub(crate) fn fitted(&self) -> FittedFormula {
+        let expressions = self.expressions.iter();
+        FittedFormula {
+            formula: self.formula.clone(),
+            expressions: expressions
+                .map(|(&role, expression)| (role, expression.fitted()))
+                .collect(),
+            selection: self.selection,
+        }
     }
 
     pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
@@ -104,7 +121,7 @@ impl BuiltFormula {
         let terms = self.all_terms();
         let mut factors = evaluate_terms(&terms, data, Mode::Transform)?;
 
-        self.assemble(&mut factors, data)
+        Self::build(self.fitted(), &mut factors, data.height())
     }
 
     pub(crate) fn expression(&self, role: Role) -> Option<&BuiltExpression> {
@@ -192,6 +209,18 @@ impl BuiltFormulas {
         Self { entries }
     }
 
+    pub(crate) fn build(
+        fitted: Vec<FittedFormula>,
+        factors: &mut [BuiltFactor],
+        height: usize,
+    ) -> Result<Self, ModelError> {
+        let entries = fitted
+            .into_iter()
+            .map(|formula| BuiltFormula::build(formula, factors, height))
+            .collect::<Result<_, _>>()?;
+        Ok(Self { entries })
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, BuiltFormula> {
         self.entries.iter()
     }
@@ -221,12 +250,8 @@ impl BuiltFormulas {
         let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
         let mut factors = evaluate_terms(&terms, data, Mode::Transform)?;
 
-        let entries = self
-            .iter()
-            .map(|model| model.assemble(&mut factors, data))
-            .collect::<Result<Vec<_>, ModelError>>()?;
-
-        Ok(Self { entries })
+        let fitted = self.iter().map(BuiltFormula::fitted).collect();
+        Self::build(fitted, &mut factors, data.height())
     }
 
     pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
@@ -289,12 +314,12 @@ impl BuiltFormulas {
             ));
         }
 
-        let entries = formulas
+        let fitted = fitted_factors(&factors);
+        let formulas = formulas
             .iter()
-            .map(|(formula, selection)| formula.assemble(&mut factors, &data, selection))
-            .collect::<Result<Vec<_>, ModelError>>()?;
-
-        Ok(Self { entries })
+            .map(|(formula, selection)| formula.fitted(&fitted, selection))
+            .collect();
+        Self::build(formulas, &mut factors, data.height())
     }
 
     pub fn is_valid(&self) -> PolarsResult<BooleanChunked> {
