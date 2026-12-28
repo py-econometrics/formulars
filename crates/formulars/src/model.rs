@@ -1,6 +1,6 @@
 use crate::fit::Mode;
 use crate::formula::{
-    BuiltTerm, FittedExpression, FittedFactor, Role, Term, ValidationError, column_validity,
+    BuiltFactor, BuiltTerm, FittedExpression, Role, Term, ValidationError, column_validity,
     evaluate_terms, input_names, parse_one, restore_factors, save_factors,
 };
 use crate::parse::{ParseResult, parse_term};
@@ -80,7 +80,7 @@ impl FittedFormula {
 
     pub(crate) fn assemble(
         &self,
-        factors: &mut [FittedFactor],
+        factors: &mut [BuiltFactor],
         data: &DataFrame,
     ) -> Result<Self, ModelError> {
         let expressions = self
