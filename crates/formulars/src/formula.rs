@@ -1392,6 +1392,11 @@ impl FittedTerm {
         self
     }
 
+    /// The columns including those that are omitted or not selected
+    pub(crate) fn all_columns(&self) -> &[ColumnMetadata] {
+        &self.columns
+    }
+
     pub(crate) fn selected_columns(&self) -> impl Iterator<Item = (&Term, &ColumnMetadata)> {
         let positions = self.selected.iter();
         positions.map(|&position| (&self.term, &self.columns[position]))

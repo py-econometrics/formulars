@@ -636,10 +636,6 @@ impl CategoricalState {
         )
     }
 
-    pub(crate) fn level_count(&self) -> usize {
-        self.levels.len()
-    }
-
     pub(crate) fn reference(&self) -> usize {
         self.reference
     }
