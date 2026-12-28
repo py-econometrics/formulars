@@ -11,7 +11,7 @@ use std::sync::Arc;
 mod _formulars {
     #[pymodule_export]
     use super::{
-        BuiltFormula, BuiltFormulas, BuiltTerm, Factor, FactorContribution, FittedFixedEffect,
+        BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFixedEffect, FittedTerm,
         FixedEffect, FixedEffectEncoding, Formula, FormulaColumn, Formulas, Role, Term,
         TransformCall, TransformState, parse, parse_many,
     };
@@ -321,7 +321,7 @@ impl BuiltFormula {
 
     fn children(&self, role: Role) -> BuiltFormulas {
         BuiltFormulas {
-            inner: self.inner.children(role.into()).clone(),
+            inner: self.inner.children(role.into()),
         }
     }
 
@@ -334,7 +334,7 @@ impl BuiltFormula {
     fn terms<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(
             py,
-            self.inner.terms(role.into()).iter().map(BuiltTerm::from),
+            self.inner.terms(role.into()).iter().map(FittedTerm::from),
         )
     }
 
@@ -579,12 +579,12 @@ impl Term {
 }
 
 #[pyclass(frozen, module = "formulars")]
-struct BuiltTerm {
-    inner: formulars::BuiltTerm,
+struct FittedTerm {
+    inner: formulars::FittedTerm,
 }
 
-impl From<&formulars::BuiltTerm> for BuiltTerm {
-    fn from(term: &formulars::BuiltTerm) -> Self {
+impl From<&formulars::FittedTerm> for FittedTerm {
+    fn from(term: &formulars::FittedTerm) -> Self {
         Self {
             inner: term.clone(),
         }
@@ -592,7 +592,7 @@ impl From<&formulars::BuiltTerm> for BuiltTerm {
 }
 
 #[pymethods]
-impl BuiltTerm {
+impl FittedTerm {
     fn __repr__(&self) -> String {
         self.inner.term().render()
     }
@@ -803,7 +803,7 @@ fn syntax_error(error: impl ToString) -> PyErr {
 
 fn selection_error(error: SelectionError) -> PyErr {
     match &error {
-        SelectionError::EmptySelection | SelectionError::Frame(_) => value_error(error),
+        SelectionError::EmptySelection => value_error(error),
         SelectionError::InvalidQuery(_) => syntax_error(error),
         SelectionError::MissingRole(_) | SelectionError::MissingTerm(_) => {
             PyKeyError::new_err(error.to_string())

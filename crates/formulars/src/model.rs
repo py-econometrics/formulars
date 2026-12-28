@@ -1,8 +1,8 @@
 use crate::fit::Mode;
 use crate::formula::{
-    BuiltExpression, BuiltFactor, BuiltTerm, FittedExpression, Role, Term, ValidationError,
-    column_validity, evaluate_terms, fitted_factors, input_names, parse_one, restore_factors,
-    save_factors,
+    BuiltFactor, FittedExpression, FittedTerm, Role, Term, ValidationError, build_terms,
+    column_validity, evaluate_terms, fitted_factors, input_names, lookup_factor, parse_one,
+    restore_factors, save_factors,
 };
 use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
@@ -10,113 +10,176 @@ use crate::transform::TransformError;
 use crate::{FittedFixedEffect, Formula, FormulaColumn};
 use polars::error::{PolarsError, PolarsResult};
 use polars::prelude::{
-    BooleanChunked, ChunkFull, DataFrame, Expr, IntoLazy, PlSmallStr, all_horizontal,
+    BooleanChunked, ChunkFull, Column, DataFrame, Expr, IntoLazy, PlSmallStr, Scalar,
+    all_horizontal,
 };
 use rmp_serde::{decode, encode};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+#[derive(Clone, Debug)]
 pub(crate) struct FittedFormula {
     pub(crate) formula: Formula,
     pub(crate) expressions: BTreeMap<Role, FittedExpression>,
     pub(crate) selection: ColumnSelection,
 }
 
+impl FittedFormula {
+    fn expression(&self, role: Role) -> Result<&FittedExpression, SelectionError> {
+        self.expressions
+            .get(&role)
+            .filter(|expression| !expression.is_empty())
+            .ok_or(SelectionError::MissingRole(role))
+    }
+
+    /// The formula's terms excluding child formulas
+    fn terms(&self) -> impl Iterator<Item = &FittedTerm> {
+        self.expressions.values().flat_map(FittedExpression::terms)
+    }
+
+    /// The formula's terms including child formulas
+    fn all_terms(&self) -> Vec<&FittedTerm> {
+        let children = self
+            .expressions
+            .values()
+            .flat_map(FittedExpression::children)
+            .flat_map(FittedFormula::all_terms);
+        self.terms().chain(children).collect()
+    }
+
+    fn is_full(&self) -> bool {
+        let terms = self.all_terms().into_iter().map(FittedTerm::term);
+        terms.eq(self.formula.all_terms())
+    }
+
+    fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
+        if roles.is_empty() {
+            return Err(SelectionError::EmptySelection);
+        }
+
+        let expressions = roles
+            .iter()
+            .map(|&role| Ok((role, self.expression(role)?.clone())))
+            .collect::<Result<_, _>>()?;
+
+        Ok(self.with_expressions(expressions))
+    }
+
+    fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
+        let expression = self.expression(role)?;
+
+        let query = parse_term(source, role)
+            .map_err(|error| SelectionError::InvalidQuery(error.to_string()))?;
+
+        let selected = expression.select_terms(&query)?;
+
+        Ok(self.with_expressions(BTreeMap::from([(role, selected)])))
+    }
+
+    fn with_expressions(&self, expressions: BTreeMap<Role, FittedExpression>) -> Self {
+        Self {
+            formula: self.formula.clone(),
+            expressions,
+            selection: self.selection,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BuiltFormula {
-    formula: Formula,
-    expressions: BTreeMap<Role, BuiltExpression>,
-    selection: ColumnSelection,
+    fitted: FittedFormula,
+    factors: Arc<Vec<BuiltFactor>>,
+    height: usize,
 }
 
 impl BuiltFormula {
-    pub(crate) fn new(
-        formula: Formula,
-        expressions: BTreeMap<Role, BuiltExpression>,
-        selection: ColumnSelection,
-    ) -> Self {
+    fn build(
+        fitted: FittedFormula,
+        factors: Arc<Vec<BuiltFactor>>,
+        height: usize,
+    ) -> Result<Self, ModelError> {
+        build_terms(&factors, fitted.all_terms())?;
+
+        Ok(Self {
+            fitted,
+            factors,
+            height,
+        })
+    }
+
+    fn with_fitted(&self, fitted: FittedFormula) -> Self {
         Self {
-            formula,
-            expressions,
-            selection,
+            fitted,
+            factors: Arc::clone(&self.factors),
+            height: self.height,
         }
     }
 
-    fn height(&self) -> usize {
-        let expression = self.expressions.values().next();
-        expression.map_or(0, |expression| expression.frame().height())
-    }
-
     pub fn formula(&self) -> &Formula {
-        &self.formula
+        &self.fitted.formula
     }
 
     pub fn design(&self) -> Result<DataFrame, ModelError> {
         let columns = self
-            .expressions
-            .values()
-            .flat_map(|expression| expression.frame().columns())
-            .cloned()
+            .fitted
+            .terms()
+            .flat_map(|term| self.data(term))
             .collect();
 
-        Ok(DataFrame::new(self.height(), columns).map_err(TransformError::from)?)
+        Ok(DataFrame::new(self.height, columns).map_err(TransformError::from)?)
     }
 
     /// Boolean mask indicating if all materialized values in a row are not null and finite
     pub fn is_valid(&self) -> PolarsResult<BooleanChunked> {
-        validity([self], self.height())
+        validity(self.all_columns(), self.height)
     }
 
     pub fn columns(
         &self,
         role: Role,
     ) -> Result<impl Iterator<Item = FormulaColumn<'_>>, SelectionError> {
-        let expression = self
-            .expression(role)
-            .ok_or(SelectionError::MissingRole(role))?;
-
-        Ok(expression.columns())
+        Ok(self.fitted.expression(role)?.columns())
     }
 
-    pub fn terms(&self, role: Role) -> &[BuiltTerm] {
-        self.expressions
+    pub fn terms(&self, role: Role) -> &[FittedTerm] {
+        self.fitted
+            .expressions
             .get(&role)
-            .map_or(&[], BuiltExpression::terms)
+            .map_or(&[], FittedExpression::terms)
     }
 
     pub fn fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
         self.terms(Role::FixedEffect)
             .iter()
-            .filter_map(BuiltTerm::as_fixed_effect)
+            .filter_map(|term| FittedFixedEffect::new(term.term(), self.data(term)))
     }
 
-    pub(crate) fn build(
-        fitted: FittedFormula,
-        factors: &[BuiltFactor],
-        height: usize,
-    ) -> Result<Self, ModelError> {
-        let expressions = fitted
-            .expressions
-            .into_iter()
-            .map(|(role, expression)| {
-                let expression = BuiltExpression::build(expression, factors, height)?;
-                Ok((role, expression))
-            })
-            .collect::<Result<BTreeMap<_, _>, ModelError>>()?;
-
-        Ok(Self::new(fitted.formula, expressions, fitted.selection))
-    }
-
-    pub(crate) fn fitted(&self) -> FittedFormula {
-        let expressions = self.expressions.iter();
-        FittedFormula {
-            formula: self.formula.clone(),
-            expressions: expressions
-                .map(|(&role, expression)| (role, expression.fitted()))
-                .collect(),
-            selection: self.selection,
+    /// The columns of `term`, which must be built
+    fn data(&self, term: &FittedTerm) -> Vec<Column> {
+        match term.term().source() {
+            Some(source) => lookup_factor(&self.factors, source).data(&term.selected),
+            None => {
+                let ones = |name: &str| {
+                    Column::new_scalar(name.into(), Scalar::from(1.0_f64), self.height)
+                };
+                term.columns().map(|column| ones(column.name())).collect()
+            }
         }
+    }
+
+    /// The columns of the formula and of its child formulas, each with its term
+    fn all_columns(&self) -> impl Iterator<Item = (&Term, Column)> {
+        self.fitted.all_terms().into_iter().flat_map(|term| {
+            let columns = self.data(term).into_iter();
+            columns.map(|column| (term.term(), column))
+        })
+    }
+
+    fn all_terms(&self) -> Vec<&Term> {
+        let terms = self.fitted.all_terms().into_iter();
+        terms.map(FittedTerm::term).collect()
     }
 
     pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
@@ -124,84 +187,27 @@ impl BuiltFormula {
     }
 
     pub fn transform(&self, data: &DataFrame) -> Result<Self, ModelError> {
-        let terms = self.all_terms();
-        let factors = evaluate_terms(&terms, data, Mode::Transform)?;
+        let factors = evaluate_terms(&self.all_terms(), data, Mode::Transform)?;
 
-        Self::build(self.fitted(), &factors, data.height())
-    }
-
-    pub(crate) fn expression(&self, role: Role) -> Option<&BuiltExpression> {
-        self.expressions
-            .get(&role)
-            .filter(|transformed| !transformed.is_empty())
+        Self::build(self.fitted.clone(), Arc::new(factors), data.height())
     }
 
     pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
-        if roles.is_empty() {
-            return Err(SelectionError::EmptySelection);
-        }
-
-        let expressions = roles
-            .iter()
-            .map(|&role| {
-                self.expression(role)
-                    .cloned()
-                    .map(|expression| (role, expression))
-                    .ok_or(SelectionError::MissingRole(role))
-            })
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
-
-        Ok(Self::new(self.formula.clone(), expressions, self.selection))
+        Ok(self.with_fitted(self.fitted.select(roles)?))
     }
 
     pub fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
-        let expression = self
-            .expression(role)
-            .ok_or(SelectionError::MissingRole(role))?;
-
-        let query = parse_term(source, role)
-            .map_err(|error| SelectionError::InvalidQuery(error.to_string()))?;
-
-        let selected = expression.select_terms(&query)?;
-
-        Ok(Self::new(
-            self.formula.clone(),
-            BTreeMap::from([(role, selected)]),
-            self.selection,
-        ))
+        Ok(self.with_fitted(self.fitted.select_terms(source, role)?))
     }
 
-    pub fn children(&self, role: Role) -> &BuiltFormulas {
-        static EMPTY: BuiltFormulas = BuiltFormulas {
-            entries: Vec::new(),
-        };
-
-        self.expressions
-            .get(&role)
-            .map_or(&EMPTY, BuiltExpression::children)
-    }
-
-    /// The formula followed by its child formulas
-    fn with_children(&self) -> Vec<&BuiltFormula> {
-        let mut formulas = vec![self];
-        for expression in self.expressions.values() {
-            for child in expression.children() {
-                formulas.extend(child.with_children());
-            }
-        }
-        formulas
-    }
-
-    fn all_terms(&self) -> Vec<&Term> {
-        self.with_children()
-            .into_iter()
-            .flat_map(|formula| formula.expressions.values())
-            .flat_map(|expression| expression.terms().iter().map(BuiltTerm::term))
-            .collect()
-    }
-
-    fn is_full(&self) -> bool {
-        self.all_terms() == self.formula.all_terms()
+    pub fn children(&self, role: Role) -> BuiltFormulas {
+        let expression = self.fitted.expressions.get(&role).into_iter();
+        let children = expression.flat_map(FittedExpression::children);
+        BuiltFormulas::new(
+            children
+                .map(|child| self.with_fitted(child.clone()))
+                .collect(),
+        )
     }
 }
 
@@ -211,18 +217,19 @@ pub struct BuiltFormulas {
 }
 
 impl BuiltFormulas {
-    pub(crate) fn new(entries: Vec<BuiltFormula>) -> Self {
+    fn new(entries: Vec<BuiltFormula>) -> Self {
         Self { entries }
     }
 
     pub(crate) fn build(
         fitted: Vec<FittedFormula>,
-        factors: &[BuiltFactor],
+        factors: Vec<BuiltFactor>,
         height: usize,
     ) -> Result<Self, ModelError> {
+        let factors = Arc::new(factors);
         let entries = fitted
             .into_iter()
-            .map(|formula| BuiltFormula::build(formula, factors, height))
+            .map(|formula| BuiltFormula::build(formula, Arc::clone(&factors), height))
             .collect::<Result<_, _>>()?;
         Ok(Self { entries })
     }
@@ -256,8 +263,8 @@ impl BuiltFormulas {
         let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
         let factors = evaluate_terms(&terms, data, Mode::Transform)?;
 
-        let fitted = self.iter().map(BuiltFormula::fitted).collect();
-        Self::build(fitted, &factors, data.height())
+        let fitted = self.iter().map(|model| model.fitted.clone()).collect();
+        Self::build(fitted, factors, data.height())
     }
 
     pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
@@ -274,7 +281,7 @@ impl BuiltFormulas {
     }
 
     pub fn save(&self) -> Result<Vec<u8>, ModelError> {
-        if !self.iter().all(BuiltFormula::is_full) {
+        if !self.iter().all(|model| model.fitted.is_full()) {
             return Err(ModelError::Saved(
                 "cannot pickle a selection; pickle the fitted formula and select after loading"
                     .into(),
@@ -282,7 +289,7 @@ impl BuiltFormulas {
         }
         let formulas = self
             .iter()
-            .map(|model| (model.formula.to_string(), model.selection))
+            .map(|model| (model.formula().to_string(), model.fitted.selection))
             .collect::<Vec<_>>();
         let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
 
@@ -325,7 +332,7 @@ impl BuiltFormulas {
             .iter()
             .map(|(formula, selection)| formula.fitted(&fitted, selection))
             .collect();
-        Self::build(formulas, &factors, data.height())
+        Self::build(formulas, factors, data.height())
     }
 
     pub fn is_valid(&self) -> PolarsResult<BooleanChunked> {
@@ -333,38 +340,39 @@ impl BuiltFormulas {
             .iter()
             .next()
             .ok_or_else(|| PolarsError::NoData("no fitted formulas to check".into()))?;
-        validity(self, first.height())
+        validity(
+            self.iter().flat_map(BuiltFormula::all_columns),
+            first.height,
+        )
     }
 }
 
-/// Whether all columns of `formulas` have finite, non-null values in a given row
+/// Whether all `columns` have finite, non-null values in a given row
 fn validity<'a>(
-    formulas: impl IntoIterator<Item = &'a BuiltFormula>,
+    columns: impl IntoIterator<Item = (&'a Term, Column)>,
     height: usize,
 ) -> PolarsResult<BooleanChunked> {
     let mut seen = HashSet::new();
-    let (columns, checks): (Vec<_>, Vec<_>) = formulas
+    let (columns, checks): (Vec<_>, Vec<_>) = columns
         .into_iter()
-        .flat_map(BuiltFormula::with_children)
-        .flat_map(|formula| formula.expressions.values())
-        .flat_map(|expression| expression.columns().zip(expression.frame().columns()))
         // Columns of the same name have the same values
-        .filter(|(column, _)| seen.insert(column.name()))
-        .map(|(column, data)| {
-            let factor = column.term().as_factor();
+        .filter(|(_, column)| seen.insert(column.name().clone()))
+        .map(|(term, column)| {
+            let factor = term.as_factor();
             let is_variable = factor.is_some_and(|factor| factor.column().is_some());
-            let name = data.name().clone();
+            let name = column.name().clone();
             let check = if is_variable {
                 // A variable's non-null values are guaranteed to be finite
                 debug_assert!(
-                    !data.dtype().is_float() || data.is_finite().is_ok_and(|finite| finite.all()),
+                    !column.dtype().is_float()
+                        || column.is_finite().is_ok_and(|finite| finite.all()),
                     "the variable `{name}` has a non-null value that isn't finite"
                 );
                 Expr::Column(name).is_not_null()
             } else {
                 column_validity(name, false)
             };
-            (data.clone(), check)
+            (column, check)
         })
         .unzip();
     if checks.is_empty() {
@@ -442,7 +450,6 @@ pub enum SelectionError {
     MissingRole(Role),
     InvalidQuery(String),
     MissingTerm(String),
-    Frame(polars::error::PolarsError),
 }
 
 impl std::fmt::Display for SelectionError {
@@ -456,7 +463,6 @@ impl std::fmt::Display for SelectionError {
             Self::MissingTerm(term) => {
                 write!(f, "model does not contain term {term}")
             }
-            Self::Frame(error) => error.fmt(f),
         }
     }
 }
@@ -477,6 +483,13 @@ mod tests {
     fn fit(source: &str, data: &DataFrame) -> BuiltFormula {
         let models = fit_many(&[source], data);
         models.iter().next().unwrap().clone()
+    }
+
+    fn with_children(model: &BuiltFormula) -> Vec<BuiltFormula> {
+        let roles = [Role::Dependent, Role::Independent, Role::FixedEffect];
+        let children = roles.map(|role| model.children(role));
+        let children = children.iter().flatten().flat_map(with_children);
+        std::iter::once(model.clone()).chain(children).collect()
     }
 
     fn names(model: &BuiltFormula) -> Vec<PlSmallStr> {
@@ -506,7 +519,7 @@ mod tests {
         fn frames(models: &BuiltFormulas) -> Vec<(SchemaRef, DataFrame)> {
             models
                 .iter()
-                .flat_map(BuiltFormula::with_children)
+                .flat_map(with_children)
                 .map(|model| model.design().unwrap())
                 .map(|frame| (frame.schema().clone(), frame))
                 .collect()
