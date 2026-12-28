@@ -52,7 +52,8 @@ aren't timed. `transform` reuses a model that was fitted before.
 ## Workloads
 
 Each formula is measured for parsing plus fitting, and for transforming with a fitted
-model. 90% of the rows are fully finite. The others contain nulls, NaN or infinities.
+model. Both include building the design matrix. 90% of the rows are fully finite. The
+others contain nulls, NaN or infinities.
 
 - `categorical` applies `C` to a string column, `integer` encodes it as a fixed effect.
   Their `_native` counterparts use a categorical copy of the same column, because that
