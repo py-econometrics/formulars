@@ -63,7 +63,7 @@ impl InteractionState {
         let validities = left_columns
             .iter()
             .chain(right_columns)
-            .map(|column| column.as_ref()?.rechunk_validity())
+            .map(|column| column.get()?.rechunk_validity())
             .collect::<Vec<_>>();
         let inputs = left_columns
             .iter()
@@ -71,7 +71,7 @@ impl InteractionState {
             .zip(&validities)
             .enumerate()
             .filter_map(|(index, (column, validity))| {
-                let column = column.as_ref()?;
+                let column = column.get()?;
                 let column = match validity {
                     Some(_) => column
                         .as_materialized_series()

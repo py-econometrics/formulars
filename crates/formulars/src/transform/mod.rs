@@ -23,6 +23,7 @@ pub(crate) use standardize::StandardizeDefinition;
 use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::fit::{Fit, Mode};
 use crate::formula::ComponentKey;
@@ -48,22 +49,26 @@ pub enum ParameterValue {
 
 #[derive(Clone, Debug)]
 pub(crate) struct FactorData {
-    /// The factor's columns, `None` where unbuilt
-    columns: Vec<Option<Column>>,
+    /// The factor's columns, empty where unbuilt
+    columns: Vec<OnceLock<Column>>,
     codes: Option<Codes>,
 }
 
 impl FactorData {
     pub(crate) fn new(frame: DataFrame, codes: Option<Codes>) -> Self {
         Self {
-            columns: frame.into_columns().into_iter().map(Some).collect(),
+            columns: frame
+                .into_columns()
+                .into_iter()
+                .map(OnceLock::from)
+                .collect(),
             codes,
         }
     }
 
     pub(crate) fn unbuilt(codes: Option<Codes>, width: usize) -> Self {
         Self {
-            columns: vec![None; width],
+            columns: vec![OnceLock::new(); width],
             codes,
         }
     }
@@ -76,19 +81,19 @@ impl FactorData {
         let columns = self
             .columns
             .iter()
-            .cloned()
+            .map(|column| column.get().cloned())
             .collect::<Option<_>>()
             .expect("a factor's columns are built before they're read");
         DataFrame::new_infer_height(columns)
             .expect("a factor's columns have distinct names and the same height")
     }
 
-    pub(crate) fn columns(&self) -> &[Option<Column>] {
+    pub(crate) fn columns(&self) -> &[OnceLock<Column>] {
         &self.columns
     }
 
-    pub(crate) fn set_column(&mut self, position: usize, column: Column) {
-        self.columns[position] = Some(column);
+    pub(crate) fn set_column(&self, position: usize, column: Column) {
+        self.columns[position].get_or_init(|| column);
     }
 
     pub(crate) fn with_names(self, names: impl IntoIterator<Item = PlSmallStr>) -> Self {
@@ -96,7 +101,10 @@ impl FactorData {
             .columns
             .into_iter()
             .zip(names)
-            .map(|(column, name)| Some(column?.with_name(name)))
+            .map(|(column, name)| match column.into_inner() {
+                Some(column) => OnceLock::from(column.with_name(name)),
+                None => OnceLock::new(),
+            })
             .collect();
         Self { columns, ..self }
     }
@@ -109,7 +117,7 @@ impl FactorData {
         if let Some(codes) = &mut self.codes {
             codes.codes = nullify_rows(&codes.codes, valid);
         }
-        for column in self.columns.iter_mut().flatten() {
+        for column in self.columns.iter_mut().filter_map(OnceLock::get_mut) {
             *column = nullify_rows(column, valid);
         }
     }

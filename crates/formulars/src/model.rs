@@ -87,7 +87,7 @@ impl BuiltFormula {
 
     pub(crate) fn build(
         fitted: FittedFormula,
-        factors: &mut [BuiltFactor],
+        factors: &[BuiltFactor],
         height: usize,
     ) -> Result<Self, ModelError> {
         let expressions = fitted
@@ -119,9 +119,9 @@ impl BuiltFormula {
 
     pub fn transform(&self, data: &DataFrame) -> Result<Self, ModelError> {
         let terms = self.all_terms();
-        let mut factors = evaluate_terms(&terms, data, Mode::Transform)?;
+        let factors = evaluate_terms(&terms, data, Mode::Transform)?;
 
-        Self::build(self.fitted(), &mut factors, data.height())
+        Self::build(self.fitted(), &factors, data.height())
     }
 
     pub(crate) fn expression(&self, role: Role) -> Option<&BuiltExpression> {
@@ -211,7 +211,7 @@ impl BuiltFormulas {
 
     pub(crate) fn build(
         fitted: Vec<FittedFormula>,
-        factors: &mut [BuiltFactor],
+        factors: &[BuiltFactor],
         height: usize,
     ) -> Result<Self, ModelError> {
         let entries = fitted
@@ -248,10 +248,10 @@ impl BuiltFormulas {
 
     pub fn transform(&self, data: &DataFrame) -> Result<Self, ModelError> {
         let terms: Vec<&Term> = self.iter().flat_map(BuiltFormula::all_terms).collect();
-        let mut factors = evaluate_terms(&terms, data, Mode::Transform)?;
+        let factors = evaluate_terms(&terms, data, Mode::Transform)?;
 
         let fitted = self.iter().map(BuiltFormula::fitted).collect();
-        Self::build(fitted, &mut factors, data.height())
+        Self::build(fitted, &factors, data.height())
     }
 
     pub fn select(&self, roles: &[Role]) -> Result<Self, SelectionError> {
@@ -307,7 +307,7 @@ impl BuiltFormulas {
             .iter()
             .flat_map(|(formula, _)| formula.all_terms())
             .collect();
-        let (mut factors, data) = restore_factors(&terms, &mut input)?;
+        let (factors, data) = restore_factors(&terms, &mut input)?;
         if !input.is_empty() {
             return Err(ModelError::Saved(
                 "invalid saved formula: trailing bytes".into(),
@@ -319,7 +319,7 @@ impl BuiltFormulas {
             .iter()
             .map(|(formula, selection)| formula.fitted(&fitted, selection))
             .collect();
-        Self::build(formulas, &mut factors, data.height())
+        Self::build(formulas, &factors, data.height())
     }
 
     pub fn is_valid(&self) -> PolarsResult<BooleanChunked> {
