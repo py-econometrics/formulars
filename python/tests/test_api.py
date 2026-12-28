@@ -293,7 +293,7 @@ def test_a_selected_fitted_formula_needs_only_its_inputs(data):
 
 def test_fitted_formulas_can_be_copied(data):
     models = formulars.parse("y ~ x | firm").fit(data)
-    for value in (models, models[0], models[0].select(Role.Independent)):
+    for value in (models, models[0], models.fitted, models[0].fitted):
         assert copy.copy(value) is value
         assert copy.deepcopy(value) is value
 
@@ -314,15 +314,30 @@ def test_roles_can_be_pickled(role):
 def test_fitted_formulas_can_be_pickled(data):
     models = formulars.parse(["y ~ x", "y ~ scale(x) + firm"]).fit(data)
     expected = models[1].design()
-    loaded = pickle.loads(pickle.dumps(models))
+    loaded = pickle.loads(pickle.dumps(models.fitted))
     assert_frame_equal(loaded[1].transform(data).design(), expected)
-    model = pickle.loads(pickle.dumps(models[1]))
-    assert_frame_equal(model.transform(data).design(), expected)
+    fitted = pickle.loads(pickle.dumps(models[1].fitted))
+    assert_frame_equal(fitted.transform(data).design(), expected)
+
+
+def test_pickled_formulas_can_be_selected_after_loading(data):
+    fitted = formulars.parse("y ~ scale(x) - 1").fit(data)[0].fitted
+    loaded = pickle.loads(pickle.dumps(fitted))
+    (column,) = loaded.columns(Role.Independent)
+    predictors = loaded.select(Role.Independent).transform(data.select("x"))
+    assert predictors.design().columns == [column.name]
+
+
+def test_pickling_built_formulas_points_to_the_fitted_ones(data):
+    models = formulars.parse("y ~ x").fit(data)
+    for value in (models, models[0]):
+        with pytest.raises(TypeError, match="fitted"):
+            pickle.dumps(value)
 
 
 def test_pickling_a_selection_raises_type_error(data):
-    models = formulars.parse("y ~ x | firm").fit(data)
-    for value in (models.select(Role.Independent), models[0].select(Role.Independent)):
+    fitted = formulars.parse("y ~ x | firm").fit(data).fitted
+    for value in (fitted.select(Role.Independent), fitted[0].select(Role.Independent)):
         with pytest.raises(TypeError):
             pickle.dumps(value)
 
@@ -341,7 +356,7 @@ print(model.transform(data).fixed_effects[0].codes.to_list())
 """
     result = subprocess.run(
         [sys.executable, "-c", script],
-        input=pickle.dumps(model),
+        input=pickle.dumps(model.fitted),
         capture_output=True,
         check=True,
     )

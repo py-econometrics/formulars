@@ -169,6 +169,32 @@ struct FittedFormulas {
 
 #[pymethods]
 impl FittedFormulas {
+    #[new]
+    fn new(saved: &[u8]) -> PyResult<Self> {
+        formulars::FittedFormulas::restore(saved)
+            .map(|inner| Self { inner })
+            .map_err(value_error)
+    }
+
+    fn __reduce__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyType>, (Bound<'py, PyBytes>,))> {
+        let saved = self
+            .inner
+            .save()
+            .map_err(|error| PyTypeError::new_err(error.to_string()))?;
+        Ok((py.get_type::<Self>(), (PyBytes::new(py, &saved),)))
+    }
+
+    fn __copy__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         repr(
             py,
@@ -221,6 +247,23 @@ struct FittedFormula {
 
 #[pymethods]
 impl FittedFormula {
+    fn __reduce__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyAny>, (FittedFormulas, usize))> {
+        let inner = self.inner.clone().into();
+        let getitem = py.import("operator")?.getattr("getitem")?;
+        Ok((getitem, (FittedFormulas { inner }, 0)))
+    }
+
+    fn __copy__(slf: Py<Self>) -> Py<Self> {
+        slf
+    }
+
+    fn __deepcopy__(slf: Py<Self>, _memo: &Bound<'_, PyAny>) -> Py<Self> {
+        slf
+    }
+
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         repr(
             py,
@@ -285,22 +328,10 @@ struct BuiltFormulas {
 
 #[pymethods]
 impl BuiltFormulas {
-    #[new]
-    fn new(saved: &[u8]) -> PyResult<Self> {
-        formulars::BuiltFormulas::restore(saved)
-            .map(|inner| Self { inner })
-            .map_err(value_error)
-    }
-
-    fn __reduce__<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyType>, (Bound<'py, PyBytes>,))> {
-        let saved = self
-            .inner
-            .save()
-            .map_err(|error| PyTypeError::new_err(error.to_string()))?;
-        Ok((py.get_type::<Self>(), (PyBytes::new(py, &saved),)))
+    fn __reduce__(&self) -> PyResult<()> {
+        Err(PyTypeError::new_err(
+            "cannot pickle BuiltFormulas; pickle `fitted` instead",
+        ))
     }
 
     fn __copy__(slf: Py<Self>) -> Py<Self> {
@@ -377,13 +408,10 @@ struct BuiltFormula {
 
 #[pymethods]
 impl BuiltFormula {
-    fn __reduce__<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyAny>, (BuiltFormulas, usize))> {
-        let inner = self.inner.clone().into();
-        let getitem = py.import("operator")?.getattr("getitem")?;
-        Ok((getitem, (BuiltFormulas { inner }, 0)))
+    fn __reduce__(&self) -> PyResult<()> {
+        Err(PyTypeError::new_err(
+            "cannot pickle BuiltFormula; pickle `fitted` instead",
+        ))
     }
 
     fn __copy__(slf: Py<Self>) -> Py<Self> {

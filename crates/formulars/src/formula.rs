@@ -1524,43 +1524,43 @@ pub(crate) fn save_factors(terms: &[&Term], output: &mut Vec<u8>) -> Result<(), 
     Ok(())
 }
 
-/// Restores the fitted state of each factor in `terms` and evaluates them on data without rows
+/// Restores the fitted state of each factor in `terms`
 pub(crate) fn restore_factors(
     terms: &[&Term],
     input: &mut &[u8],
-) -> Result<BuiltFactors, ModelError> {
-    let mut factors = Vec::<Arc<Factor>>::new();
-    let mut columns = Vec::new();
+) -> Result<Vec<FittedFactor>, ModelError> {
+    let mut restored = Vec::<FittedFactor>::new();
     for factor in schedule_factors(terms) {
-        let kind = match &factor.kind {
-            FactorKind::Literal(value) => FactorKind::Literal(value.clone()),
+        let (kind, arguments) = match &factor.kind {
+            FactorKind::Literal(value) => (FactorKind::Literal(value.clone()), Vec::new()),
             FactorKind::Variable(variable) => {
-                let variable = variable.restore(input)?;
-                let state = variable.state().expect("a restored variable is fitted");
-                let name = variable.definition().name();
-                columns.push(Column::new_empty(name.into(), &state.dtype));
-                FactorKind::Variable(variable)
+                (FactorKind::Variable(variable.restore(input)?), Vec::new())
             }
             FactorKind::Call {
                 transform,
                 arguments,
-            } => FactorKind::Call {
-                transform: transform.restore(input)?,
-                arguments: arguments
+            } => {
+                let arguments = arguments
                     .iter()
                     .map(|argument| {
-                        let factor = factors.iter().find(|factor| *factor == argument);
-                        Arc::clone(factor.expect("arguments are scheduled before their call"))
+                        let fitted = restored.iter().find(|fitted| fitted.factor == *argument);
+                        fitted.expect("arguments are scheduled before their call")
                     })
-                    .collect(),
-            },
+                    .collect::<Vec<_>>();
+                let kind = FactorKind::Call {
+                    transform: transform.restore(input)?,
+                    arguments: arguments
+                        .iter()
+                        .map(|argument| Arc::clone(&argument.factor))
+                        .collect(),
+                };
+                (kind, arguments)
+            }
         };
-        factors.push(Arc::new(Factor { kind }));
+        let fitted = FittedFactor::new(Arc::new(Factor { kind }), &arguments)?;
+        restored.push(fitted);
     }
-    let data = DataFrame::new(0, columns).map_err(TransformError::from)?;
-    let factors = evaluate_factors(&factors, Vec::new(), &data, Mode::Transform)?;
-    let valid = Bitmap::new();
-    Ok(BuiltFactors { factors, valid })
+    Ok(restored)
 }
 
 fn call_result<T>(factor: &Factor, result: Result<T, impl Display>) -> Result<T, ModelError> {
