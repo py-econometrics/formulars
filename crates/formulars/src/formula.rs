@@ -1302,6 +1302,10 @@ pub(crate) struct BuiltFactor {
 }
 
 impl BuiltFactor {
+    pub(crate) fn codes(&self) -> Option<&Column> {
+        self.output.codes().map(|codes| codes.codes())
+    }
+
     pub(crate) fn values(&self) -> &[Column] {
         self.output.values()
     }
