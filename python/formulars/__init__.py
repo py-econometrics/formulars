@@ -1,6 +1,7 @@
 from collections.abc import Sequence
 
 from . import _formulars
+from ._duckdb import duckdb_design
 from ._formulars import (
     BuiltFormula,
     BuiltFormulas,
@@ -39,6 +40,7 @@ __all__ = [
     "Term",
     "TransformCall",
     "TransformState",
+    "duckdb_design",
     "parse",
 ]
 
