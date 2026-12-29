@@ -31,7 +31,7 @@ impl TransformDefinition for IntegerEncodingDefinition {
         true
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "F"
     }
 

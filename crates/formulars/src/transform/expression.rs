@@ -95,7 +95,7 @@ impl TransformDefinition for ExpressionTransform {
         matches!(self.build, ExpressionBuilder::Commutative(_))
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         self.name
     }
 }
