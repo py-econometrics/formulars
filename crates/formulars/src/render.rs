@@ -1,5 +1,6 @@
-use crate::parse::{is_identifier_character, parse_scalar};
+use crate::parse::{is_identifier_character, parse_scalar, parser_input};
 use crate::transform::ParameterValue;
+use crate::transform::user::UserFunctions;
 use polars::polars_compute::decimal::DecimalFmtBuffer;
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use winnow::Parser;
@@ -7,7 +8,9 @@ use winnow::Parser;
 pub(crate) fn render_column_name(name: &str) -> String {
     let can_be_bare = !name.is_empty()
         && name.chars().all(is_identifier_character)
-        && parse_scalar.parse(name).is_err();
+        && parse_scalar
+            .parse(parser_input(name, &UserFunctions::default()))
+            .is_err();
 
     if can_be_bare {
         name.to_owned()

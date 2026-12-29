@@ -8,6 +8,7 @@ mod interaction;
 mod polynomial;
 mod standardize;
 pub mod state;
+pub(crate) mod user;
 
 pub(crate) use categorical::{CategoricalDefinition, CategoricalState};
 pub(crate) use codes::Codes;
@@ -23,6 +24,8 @@ pub(crate) use standardize::StandardizeDefinition;
 use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
+pub(crate) use user::UserDefinition;
+use user::UserState;
 
 use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey};
@@ -125,6 +128,7 @@ pub(crate) enum Transform {
     F(Fit<IntegerEncodingDefinition, IntegerEncodingState>),
     G(GroupedTransform),
     Interaction(Fit<InteractionDefinition, InteractionState>),
+    User(Fit<UserDefinition, UserState>),
 }
 
 pub(crate) trait TransformDefinition {
@@ -195,6 +199,7 @@ impl Transform {
             Self::F(integer) => integer.definition(),
             Self::G(grouped) => grouped,
             Self::Interaction(interaction) => interaction.definition(),
+            Self::User(user) => user.definition(),
         }
     }
 
@@ -231,7 +236,8 @@ impl Transform {
             .iter()
             .flat_map(|argument| argument.values().iter().cloned())
             .collect::<Vec<_>>();
-        let expected = self.argument_count();
+        // A user-defined function can return any number of columns, so this is unknown until now
+        let expected = ArgumentCount::Exactly(arguments.len());
         if !expected.accepts(inputs.len()) {
             return Err(TransformError::InputCountMismatch {
                 expected,
@@ -249,6 +255,7 @@ impl Transform {
             | Self::Standardize(_)
             | Self::Interaction(_)
             | Self::Expression(_)
+            | Self::User(_)
             | Self::G(_) => false,
         }
     }
@@ -290,6 +297,10 @@ impl Transform {
                 let (fitted, output) = integer.evaluate(&self.input(arguments)?, mode)?;
                 (fitted.map(Self::F), output.into())
             }
+            Self::User(user) => {
+                let (fitted, output) = user.evaluate(&self.input(arguments)?, mode)?;
+                (fitted.map(Self::User), output.into())
+            }
             Self::Expression(expression) => {
                 let output = expression.transform(&self.input(arguments)?)?;
                 let fitted = (mode == Mode::Fit).then(|| Self::Expression(expression.clone()));
@@ -311,6 +322,7 @@ impl Transform {
             Self::Poly(polynomial) => polynomial.save(output),
             Self::Standardize(standardize) => standardize.save(output),
             Self::F(integer) => integer.save(output),
+            Self::User(user) => user.save(output),
             Self::Expression(_) | Self::G(_) => Ok(()),
         }
     }
@@ -322,6 +334,7 @@ impl Transform {
             Self::Poly(polynomial) => Self::Poly(polynomial.restore(input)?),
             Self::Standardize(standardize) => Self::Standardize(standardize.restore(input)?),
             Self::F(integer) => Self::F(integer.restore(input)?),
+            Self::User(user) => Self::User(user.restore(input)?),
             Self::Expression(expression) => Self::Expression(expression.clone()),
             Self::G(grouped) => Self::G(grouped.clone()),
         })
@@ -343,6 +356,7 @@ impl Transform {
                 integer.fitted_state()?;
                 vec![ComponentKey::None]
             }
+            Self::User(user) => user.fitted_state()?.components(),
             Self::Expression(_) => vec![ComponentKey::None],
             Self::G(grouped) => grouped.components(),
             Self::Interaction(_) => unreachable!(
@@ -360,6 +374,7 @@ impl Transform {
                 standardize.state().map(|_| TransformState::default())
             }
             Self::F(integer) => integer.state().map(ExportState::export_state),
+            Self::User(user) => user.state().map(|_| TransformState::default()),
 
             Self::Expression(_) => Some(TransformState::default()),
             Self::G(_) => Some(TransformState::default()),
@@ -397,6 +412,8 @@ pub enum TransformError {
     },
     NumericalError(String),
     InvalidParameter(String),
+    /// An error in a user-defined function
+    User(String),
     Polars(PolarsError),
 }
 
@@ -411,6 +428,7 @@ impl std::error::Error for TransformError {}
 impl std::fmt::Display for TransformError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::User(message) => f.write_str(message),
             Self::NotFitted => f.write_str("cannot transform before fitting"),
             Self::InputCountMismatch { expected, actual } => {
                 write!(

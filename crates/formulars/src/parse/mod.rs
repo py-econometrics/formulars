@@ -7,9 +7,10 @@ use crate::formula::{Expression, FactorKind, Term, VariableDefinition, VaryingSl
 use crate::formula::{Factor, Formula, Formulas, push_unique};
 use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
+use crate::transform::user::UserFunctions;
 use crate::transform::{
     CategoricalDefinition, ExpressionTransform, ParameterValue, PolynomialDefinition,
-    StandardizeDefinition, Transform,
+    StandardizeDefinition, Transform, UserDefinition,
 };
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,6 +24,7 @@ use winnow::combinator::{
 use winnow::error::{
     ContextError, ErrMode, FromExternalError, ParseError, StrContext, StrContextValue,
 };
+use winnow::stream::Stateful;
 use winnow::token::{one_of, take_while};
 use winnow::{ModalResult, Parser};
 
@@ -36,8 +38,15 @@ const POWER_PRECEDENCE: i64 = 35;
 // `-x^2` is `-(x^2)` and `-a:b` is `-(a:b)`, but `-x*z` is `(-x)*z`
 const PREFIX_PRECEDENCE: i64 = 30;
 
-/// What the parsers read
-type Input<'i> = &'i str;
+/// The source of a formula, and the functions that it can call besides the built-in ones
+pub(crate) type Input<'i> = Stateful<&'i str, UserFunctions>;
+
+pub(crate) fn parser_input<'i>(source: &'i str, functions: &UserFunctions) -> Input<'i> {
+    Input {
+        input: source,
+        state: functions.clone(),
+    }
+}
 
 #[derive(Debug)]
 enum TransformCallArgument {
@@ -308,9 +317,10 @@ fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
 fn parse_transform_call(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let name = terminated(take_while(1.., is_identifier_character), '(').parse_next(cursor)?;
 
+    let functions = cursor.state.clone();
     cut_err(parse_transform_arguments.try_map(|arguments| {
         let (positional, keywords) = split_arguments(arguments)?;
-        build_call(name, positional, keywords)
+        build_call(name, positional, keywords, &functions)
     }))
     .parse_next(cursor)
 }
@@ -786,13 +796,21 @@ fn parse_nested_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaA
     Ok(formula)
 }
 
-pub(crate) type ParseResult<'i, T> = Result<T, ParseError<&'i str, ContextError>>;
+pub(crate) type ParseResult<'i, T> = Result<T, ParseError<Input<'i>, ContextError>>;
 
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
     parse_many(std::iter::once(source))
 }
 
 pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'a, Formulas> {
+    parse_with(input, &UserFunctions::default())
+}
+
+/// Parses formulas that can call `functions` besides the built-in transforms
+pub fn parse_with<'a>(
+    input: impl IntoIterator<Item = &'a str>,
+    functions: &UserFunctions,
+) -> ParseResult<'a, Formulas> {
     let mut formulas: Vec<Formula> = Vec::new();
 
     for source in input {
@@ -803,7 +821,7 @@ pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'
             ))),
         )
         .map(|node| node.expand())
-        .parse(source)?;
+        .parse(parser_input(source, functions))?;
 
         for formula in expanded {
             push_unique(&mut formulas, formula);
@@ -813,8 +831,8 @@ pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'
     Ok(Formulas::new(formulas))
 }
 
-pub(crate) fn parse_term(source: &str, role: Role) -> ParseResult<'_, Expression> {
-    let parser = |cursor: &mut Input<'_>| -> ModalResult<Expression> {
+pub(crate) fn parse_term<'a>(source: &'a str, role: Role) -> ParseResult<'a, Expression> {
+    let parser = |cursor: &mut Input<'a>| -> ModalResult<Expression> {
         let mut alternatives = match role {
             Role::Dependent | Role::Independent => {
                 parse_node::<ast::SingleSimpleFormula>(cursor)?.expand()
@@ -828,7 +846,8 @@ pub(crate) fn parse_term(source: &str, role: Role) -> ParseResult<'_, Expression
         Ok(alternatives.remove(0))
     };
 
-    delimited(multispace0, parser, (multispace0, eof)).parse(source)
+    delimited(multispace0, parser, (multispace0, eof))
+        .parse(parser_input(source, &UserFunctions::default()))
 }
 
 /// Builds a call of the transform `name`
@@ -836,6 +855,7 @@ fn build_call(
     name: &str,
     mut arguments: Vec<Arc<Factor>>,
     mut keywords: Keywords,
+    functions: &UserFunctions,
 ) -> Result<Factor, TransformCallError> {
     let transform = match name {
         "log" => Transform::Expression(ExpressionTransform::LOG),
@@ -888,11 +908,35 @@ fn build_call(
                 "`i` can only be used as a term",
             ));
         }
-        _ => return Err(TransformCallError::UnknownTransform(name.to_owned())),
+        _ => {
+            let Some(function) = functions.get(name) else {
+                return Err(TransformCallError::UnknownTransform(name.to_owned()));
+            };
+            let arguments = arguments.iter();
+            Transform::User(Fit::Unfitted(UserDefinition {
+                name: name.to_owned(),
+                function: function.clone(),
+                literals: arguments
+                    .map(|argument| argument.literal().cloned())
+                    .collect(),
+                keywords: std::mem::take(&mut keywords.mapping),
+            }))
+        }
     };
     keywords.reject_unexpected(name)?;
 
     Ok(Factor::from_call(transform, arguments))
+}
+
+/// Whether `name` is unknown, but valid as the name of a function
+pub(crate) fn can_be_defined(name: &str) -> bool {
+    let source = format!("{name}(x)");
+    let error = parse(&source).err();
+    let cause = error.as_ref().and_then(|error| error.inner().cause());
+    matches!(
+        cause.and_then(|cause| cause.downcast_ref()),
+        Some(TransformCallError::UnknownTransform(unknown)) if unknown == name
+    )
 }
 
 fn split_arguments(
@@ -992,7 +1036,7 @@ fn categorical(
         parameters.insert(name, value)?;
     }
 
-    build_call("C", inputs, parameters)
+    build_call("C", inputs, parameters, &UserFunctions::default())
 }
 
 #[derive(Default)]
@@ -1028,6 +1072,8 @@ impl Keywords {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::UserFunction;
+    use crate::transform::user::tests::{Function, with_double};
 
     /// The formulas that `source` stands for, as text
     fn expand(source: &str) -> Vec<String> {
@@ -1190,7 +1236,7 @@ mod tests {
     #[test]
     fn errors_name_the_formula_that_failed() {
         let error = parse_many(["y ~ x", "y ~ x +", "y ~ z"]).unwrap_err();
-        assert_eq!(*error.input(), "y ~ x +");
+        assert_eq!(error.input().input, "y ~ x +");
     }
 
     #[test]
@@ -1749,6 +1795,59 @@ mod tests {
             "(x + [a ~ z])^2",
         ] {
             assert!(parse(&format!("y ~ {source}")).is_err(), "{source}");
+        }
+    }
+
+    fn functions(name: &str) -> Result<UserFunctions, String> {
+        let function = UserFunction::Stateless(Arc::new(Function(with_double)));
+        UserFunctions::new([(name.to_owned(), function)])
+    }
+
+    #[test]
+    fn only_known_functions_can_be_called() {
+        let functions = functions("f").unwrap();
+        assert!(parse_with(["y ~ f(x)"], &functions).is_ok());
+        let error = parse_with(["y ~ g(x)"], &functions).unwrap_err();
+        assert!(error.to_string().contains("unknown transform `g`"));
+    }
+
+    #[test]
+    fn functions_are_only_equal_to_themselves() {
+        let [first, second] = [functions("f"), functions("f")]
+            .map(|functions| parse_with(["y ~ f(x)"], &functions.unwrap()).unwrap());
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn functions_need_a_new_and_valid_name() {
+        for name in [
+            "log", "exp", "sqrt", "add", "sub", "mul", "div", "pow", "center", "scale", "C",
+            "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "", "a b", "f(x) + g",
+        ] {
+            let expected = format!("`{name}` is built in or not a valid name");
+            assert_eq!(functions(name).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn displayed_calls_of_functions_are_parsed_as_the_same_call() {
+        let functions = functions("f").unwrap();
+        for call in [
+            "f(x)",
+            "f(2, x, -1.5)",
+            "f(f(x), z)",
+            "f(x, k=1e-7)",
+            "f(x, k=True)",
+            "f(x, k='a b')",
+            "f(x, k=\"it's\")",
+            "f(x, a=[1, 2], b=['a', 'b'])",
+            "f(x, k={\"it's\": ['a', 'b'], 'c': 1})",
+        ] {
+            let formulas = parse_with([format!("y ~ 1 + {call}").as_str()], &functions).unwrap();
+            let displayed = formulas.iter().next().unwrap().to_string();
+            assert_eq!(displayed, format!("y ~ 1 + {call}"));
+            let parsed = parse_with([displayed.as_str()], &functions).unwrap();
+            assert_eq!(parsed, formulas);
         }
     }
 }

@@ -13,6 +13,9 @@ pub use self::formula::{
 pub use model::{
     BuiltFormula, BuiltFormulas, FittedFormula, FittedFormulas, ModelError, SelectionError,
 };
-pub use parse::{parse, parse_many};
+pub use parse::{parse, parse_many, parse_with};
 pub use selection::ColumnSelection;
+pub use transform::user::{
+    StatelessFunction, UserArgument, UserCall, UserFunction, UserFunctions, UserOutput,
+};
 pub use transform::{ArgumentCount, ParameterValue, StateValue, TransformError, TransformState};
