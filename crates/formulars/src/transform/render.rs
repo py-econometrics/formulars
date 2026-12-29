@@ -1,3 +1,4 @@
+use super::ParameterValue;
 use polars::polars_compute::decimal::DecimalFmtBuffer;
 use polars::prelude::{AnyValue, Scalar};
 
@@ -7,6 +8,38 @@ pub(super) fn render_scalar(scalar: &Scalar) -> String {
     match scalar.value().get_str() {
         Some(text) => text.to_owned(),
         None => render(scalar.value().clone()),
+    }
+}
+
+/// Renders `scalar` as in the source of a formula, where text is quoted
+pub(super) fn render_literal(scalar: &Scalar) -> String {
+    match scalar.value().get_str() {
+        Some(text) => quoted(text),
+        None => render_scalar(scalar),
+    }
+}
+
+/// Quotes `text` with the quotes that it does not contain
+fn quoted(text: &str) -> String {
+    let quote = if text.contains('\'') { '"' } else { '\'' };
+    format!("{quote}{text}{quote}")
+}
+
+/// Renders `value` as in the source of a formula
+pub(super) fn render_parameter(value: &ParameterValue) -> String {
+    match value {
+        ParameterValue::Scalar(value) => render_literal(value),
+        ParameterValue::List(values) => {
+            let values = values.iter().map(render_literal).collect::<Vec<_>>();
+            format!("[{}]", values.join(", "))
+        }
+        ParameterValue::Map(entries) => {
+            let entries = entries.iter();
+            let entries = entries
+                .map(|(name, value)| format!("{}: {}", quoted(name), render_parameter(value)))
+                .collect::<Vec<_>>();
+            format!("{{{}}}", entries.join(", "))
+        }
     }
 }
 

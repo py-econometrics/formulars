@@ -29,6 +29,7 @@ use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey};
 pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
+use crate::transform::render::render_parameter;
 use crate::transform::state::ExportState;
 use polars::error::PolarsError;
 use polars::prelude::{Column, DataFrame, IntoColumn, PlSmallStr, Scalar};
@@ -135,8 +136,14 @@ pub(crate) enum Transform {
 pub(crate) trait TransformDefinition {
     fn name(&self) -> &str;
 
+    /// The keywords are sorted by name
     fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
-        call_name(self.name(), arguments.iter().copied())
+        let keywords = self.parameters().into_iter();
+        let keywords = keywords
+            .map(|(name, value)| format!("{name}={}", render_parameter(&value)))
+            .collect::<Vec<_>>();
+        let keywords = keywords.iter().map(String::as_str);
+        call_name(self.name(), arguments.iter().copied().chain(keywords))
     }
 
     fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
