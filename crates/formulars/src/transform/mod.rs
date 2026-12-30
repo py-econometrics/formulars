@@ -20,6 +20,7 @@ pub(crate) use input::validate_numeric_field;
 pub(crate) use integer::IntegerEncodingDefinition;
 pub(crate) use interaction::{InteractionDefinition, InteractionState};
 pub(crate) use polynomial::PolynomialDefinition;
+pub(crate) use render::render_scalar;
 pub(crate) use standardize::StandardizeDefinition;
 use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
