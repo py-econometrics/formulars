@@ -7,7 +7,7 @@ use crate::formula::{Expression, FactorKind, Term, VariableDefinition, VaryingSl
 use crate::formula::{Factor, Formula, Formulas, push_unique};
 use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
-use crate::transform::user::{UserFunction, UserFunctions};
+use crate::transform::user::{UserTransform, UserTransforms};
 use crate::transform::{
     CategoricalDefinition, ExpressionTransform, GroupedTransform, IntegerEncodingDefinition,
     InteractionDefinition, ParameterValue, PolynomialDefinition, StandardizeDefinition, Transform,
@@ -43,8 +43,8 @@ const POWER_PRECEDENCE: i64 = 35;
 // `-x^2` is `-(x^2)` and `-a:b` is `-(a:b)`, but `-x*z` is `(-x)*z`
 const PREFIX_PRECEDENCE: i64 = 30;
 
-/// Formula string and any user-defined functions
-pub(crate) type Input<'i> = Stateful<&'i str, UserFunctions>;
+/// Formula string and any user-defined transforms
+pub(crate) type Input<'i> = Stateful<&'i str, UserTransforms>;
 
 #[derive(Debug)]
 enum TransformCallArgument {
@@ -320,11 +320,11 @@ fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
 
 fn parse_transform_call(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let name = terminated(take_while(1.., is_identifier_character), '(').parse_next(cursor)?;
-    let function = cursor.state.get(name).cloned();
+    let transform = cursor.state.get(name).cloned();
     cut_err(parse_transform_arguments.try_map(|arguments| {
         let (positional, keywords) = split_arguments(arguments)?;
-        match &function {
-            Some(function) => Ok(build_user_call(name, function, positional, keywords)),
+        match &transform {
+            Some(transform) => Ok(build_user_call(name, transform, positional, keywords)),
             None => build_call(name, positional, keywords),
         }
     }))
@@ -799,12 +799,12 @@ fn parse_nested_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaA
 pub(crate) type ParseResult<'i, T> = Result<T, ParseError<Input<'i>, ContextError>>;
 
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
-    parse_many([source], &UserFunctions::default())
+    parse_many([source], &UserTransforms::default())
 }
 
 pub fn parse_many<'a>(
     input: impl IntoIterator<Item = &'a str>,
-    functions: &UserFunctions,
+    transforms: &UserTransforms,
 ) -> ParseResult<'a, Formulas> {
     let mut formulas: Vec<Formula> = Vec::new();
 
@@ -818,7 +818,7 @@ pub fn parse_many<'a>(
         .map(|node| node.expand())
         .parse(Input {
             input: source,
-            state: functions.clone(),
+            state: transforms.clone(),
         })?;
 
         for formula in expanded {
@@ -846,7 +846,7 @@ pub(crate) fn parse_term<'a>(source: &'a str, role: Role) -> ParseResult<'a, Exp
 
     delimited(multispace0, parser, (multispace0, eof)).parse(Input {
         input: source,
-        state: UserFunctions::default(),
+        state: UserTransforms::default(),
     })
 }
 
@@ -919,21 +919,21 @@ fn build_call(
 
 fn build_user_call(
     name: &str,
-    function: &UserFunction,
+    transform: &UserTransform,
     arguments: Vec<Arc<Factor>>,
     keywords: Keywords,
 ) -> Factor {
     let literals = arguments.iter().map(|argument| argument.literal().cloned());
     let definition = UserDefinition {
         name: name.to_owned(),
-        function: function.clone(),
+        transform: transform.clone(),
         literals: literals.collect(),
         keywords: keywords.mapping,
     };
     Factor::from_call(Transform::User(Fit::Unfitted(definition)), arguments)
 }
 
-/// Whether a user-defined function can be called `name`
+/// Whether a user-defined transform can be called `name`
 pub(crate) fn can_be_defined(name: &str) -> bool {
     let call = build_call(name, Vec::new(), Keywords::default());
     is_identifier(name) && matches!(call, Err(TransformCallError::UnknownTransform(_)))
@@ -1073,7 +1073,7 @@ impl Keywords {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::transform::user::tests::{Function, with_double};
+    use crate::transform::user::tests::{Closure, with_double};
 
     /// The formulas that `source` stands for, as text
     fn expand(source: &str) -> Vec<String> {
@@ -1236,7 +1236,7 @@ mod tests {
     #[test]
     fn errors_name_the_formula_that_failed() {
         let error =
-            parse_many(["y ~ x", "y ~ x +", "y ~ z"], &UserFunctions::default()).unwrap_err();
+            parse_many(["y ~ x", "y ~ x +", "y ~ z"], &UserTransforms::default()).unwrap_err();
         assert_eq!(error.input().input, "y ~ x +");
     }
 
@@ -1624,7 +1624,7 @@ mod tests {
             assert_eq!(expand(source).len(), 1, "{source}");
         }
         assert_eq!(
-            parse_many(["y ~ sw(x, z)", "y ~ x"], &UserFunctions::default())
+            parse_many(["y ~ sw(x, z)", "y ~ x"], &UserTransforms::default())
                 .unwrap()
                 .len(),
             2
@@ -1783,7 +1783,8 @@ mod tests {
                 &["y ~ 1", "y ~ [a ~ z]", "y ~ [a ~ z] + [b ~ w]"],
             ),
         ] {
-            let expected = parse_many(expected.iter().copied(), &UserFunctions::default()).unwrap();
+            let expected =
+                parse_many(expected.iter().copied(), &UserTransforms::default()).unwrap();
             assert_eq!(parse(source).unwrap(), expected, "{source}");
         }
     }
@@ -1804,40 +1805,40 @@ mod tests {
         }
     }
 
-    fn functions(name: &str) -> Result<UserFunctions, String> {
-        let function = UserFunction::Stateless(Arc::new(Function(with_double)));
-        UserFunctions::new([(name.to_owned(), function)])
+    fn transforms(name: &str) -> Result<UserTransforms, String> {
+        let transform = UserTransform::Stateless(Arc::new(Closure(with_double)));
+        UserTransforms::new([(name.to_owned(), transform)])
     }
 
     #[test]
-    fn only_known_functions_can_be_called() {
-        let functions = functions("f").unwrap();
-        assert!(parse_many(["y ~ f(x)"], &functions).is_ok());
-        let error = parse_many(["y ~ g(x)"], &functions).unwrap_err();
+    fn only_known_transforms_can_be_called() {
+        let transforms = transforms("f").unwrap();
+        assert!(parse_many(["y ~ f(x)"], &transforms).is_ok());
+        let error = parse_many(["y ~ g(x)"], &transforms).unwrap_err();
         assert!(error.to_string().contains("unknown transform `g`"));
     }
 
     #[test]
-    fn functions_are_only_equal_to_themselves() {
-        let [first, second] = [functions("f"), functions("f")]
-            .map(|functions| parse_many(["y ~ f(x)"], &functions.unwrap()).unwrap());
+    fn transforms_are_only_equal_to_themselves() {
+        let [first, second] = [transforms("f"), transforms("f")]
+            .map(|transforms| parse_many(["y ~ f(x)"], &transforms.unwrap()).unwrap());
         assert_ne!(first, second);
     }
 
     #[test]
-    fn functions_need_a_new_and_valid_name() {
+    fn transforms_need_a_new_and_valid_name() {
         for name in [
             "log", "exp", "sqrt", "add", "sub", "mul", "div", "pow", "center", "scale", "C",
             "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "F", "G", "", "a b", "f(x) + g",
         ] {
             let expected = format!("`{name}` is built in or not a valid name");
-            assert_eq!(functions(name).unwrap_err(), expected);
+            assert_eq!(transforms(name).unwrap_err(), expected);
         }
     }
 
     #[test]
-    fn displayed_calls_of_functions_are_parsed_as_the_same_call() {
-        let functions = functions("f").unwrap();
+    fn displayed_calls_of_transforms_are_parsed_as_the_same_call() {
+        let transforms = transforms("f").unwrap();
         for call in [
             "f(x)",
             "f(2, x, -1.5)",
@@ -1849,10 +1850,10 @@ mod tests {
             "f(x, a=[1, 2], b=['a', 'b'])",
             "f(x, k={\"it's\": ['a', 'b'], 'c': 1})",
         ] {
-            let formulas = parse_many([format!("y ~ 1 + {call}").as_str()], &functions).unwrap();
+            let formulas = parse_many([format!("y ~ 1 + {call}").as_str()], &transforms).unwrap();
             let displayed = formulas.iter().next().unwrap().to_string();
             assert_eq!(displayed, format!("y ~ 1 + {call}"));
-            let parsed = parse_many([displayed.as_str()], &functions).unwrap();
+            let parsed = parse_many([displayed.as_str()], &transforms).unwrap();
             assert_eq!(parsed, formulas);
         }
     }

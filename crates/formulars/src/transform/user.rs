@@ -1,4 +1,4 @@
-//! Functions that the caller supplies, for example from Python
+//! Transforms that the caller supplies, for example from Python
 
 use super::input::{PreparedInput, validate_numeric_field};
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
@@ -13,33 +13,33 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-/// The error of a user-defined function
+/// The error of a user-defined transform
 pub type UserError = Box<dyn std::error::Error + Send + Sync>;
 
-/// A function without state. It receives all rows, and is called again for new data.
+/// A transform without state. It receives all rows, and is called again for new data.
 ///
 /// Rows with equal arguments must get equal values: `y ~ f(k) | k` leaves out `f(k)`, because the
 /// fixed effect already contains every function of `k`.
-pub trait StatelessFunction: Any + Debug + Send + Sync {
-    fn call(&self, call: &UserCall) -> Result<UserOutput, UserError>;
+pub trait StatelessTransform: Any + Debug + Send + Sync {
+    fn transform(&self, call: &UserCall) -> Result<UserOutput, UserError>;
 }
 
 #[derive(Clone, Debug)]
-pub enum UserFunction {
-    Stateless(Arc<dyn StatelessFunction>),
+pub enum UserTransform {
+    Stateless(Arc<dyn StatelessTransform>),
 }
 
-impl UserFunction {
+impl UserTransform {
     /// For getting back the type that implements the trait
     pub fn as_any(&self) -> &dyn Any {
         match self {
-            Self::Stateless(function) => function.as_ref(),
+            Self::Stateless(transform) => transform.as_ref(),
         }
     }
 }
 
-/// Functions are only equal to themselves
-impl PartialEq for UserFunction {
+/// Transforms are only equal to themselves
+impl PartialEq for UserTransform {
     fn eq(&self, other: &Self) -> bool {
         std::ptr::addr_eq(self.as_any(), other.as_any())
     }
@@ -62,31 +62,31 @@ pub enum UserOutput {
     Columns(DataFrame),
 }
 
-/// Functions that formulas can call besides the built-in transforms
+/// Transforms that formulas can call besides the built-in ones
 #[derive(Clone, Debug, Default)]
-pub struct UserFunctions(Arc<BTreeMap<String, UserFunction>>);
+pub struct UserTransforms(Arc<BTreeMap<String, UserTransform>>);
 
-impl UserFunctions {
+impl UserTransforms {
     pub fn new(
-        functions: impl IntoIterator<Item = (String, UserFunction)>,
+        transforms: impl IntoIterator<Item = (String, UserTransform)>,
     ) -> Result<Self, String> {
-        let functions = functions.into_iter().collect::<BTreeMap<_, _>>();
-        match functions.keys().find(|name| !can_be_defined(name)) {
+        let transforms = transforms.into_iter().collect::<BTreeMap<_, _>>();
+        match transforms.keys().find(|name| !can_be_defined(name)) {
             Some(name) => Err(format!("`{name}` is built in or not a valid name")),
-            None => Ok(Self(Arc::new(functions))),
+            None => Ok(Self(Arc::new(transforms))),
         }
     }
 
-    pub(crate) fn get(&self, name: &str) -> Option<&UserFunction> {
+    pub(crate) fn get(&self, name: &str) -> Option<&UserTransform> {
         self.0.get(name)
     }
 }
 
-/// A call of `function`
+/// A call of `transform`
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UserDefinition {
     pub(crate) name: String,
-    pub(crate) function: UserFunction,
+    pub(crate) transform: UserTransform,
     /// The value of each argument that is a literal
     pub(crate) literals: Vec<Option<Scalar>>,
     pub(crate) keywords: BTreeMap<String, ParameterValue>,
@@ -210,8 +210,8 @@ impl Definition<UserState> for UserDefinition {
         &self,
         input: &PreparedInput,
     ) -> Result<(UserState, DataFrame), TransformError> {
-        let UserFunction::Stateless(function) = &self.function;
-        let output = function.call(&self.call(input)?);
+        let UserTransform::Stateless(transform) = &self.transform;
+        let output = transform.transform(&self.call(input)?);
         self.output(output, input.frame.height())
     }
 }
@@ -225,10 +225,10 @@ pub(crate) mod tests {
     type Call = fn(&UserCall) -> Result<UserOutput, UserError>;
 
     #[derive(Debug)]
-    pub(crate) struct Function(pub(crate) Call);
+    pub(crate) struct Closure(pub(crate) Call);
 
-    impl StatelessFunction for Function {
-        fn call(&self, call: &UserCall) -> Result<UserOutput, UserError> {
+    impl StatelessTransform for Closure {
+        fn transform(&self, call: &UserCall) -> Result<UserOutput, UserError> {
             (self.0)(call)
         }
     }
@@ -241,15 +241,15 @@ pub(crate) mod tests {
         inputs.expect("a call has an input")
     }
 
-    /// Fits `source`, where `f` is `function`
+    /// Fits `source`, where `f` is `transform`
     fn fit(
         source: &str,
-        function: UserFunction,
+        transform: UserTransform,
         data: &DataFrame,
     ) -> Result<BuiltFormulas, ModelError> {
-        let functions = UserFunctions::new([("f".to_owned(), function)]).unwrap();
+        let transforms = UserTransforms::new([("f".to_owned(), transform)]).unwrap();
         let source = format!("0 ~ {source} - 1");
-        let formulas = crate::parse_many([source.as_str()], &functions).unwrap();
+        let formulas = crate::parse_many([source.as_str()], &transforms).unwrap();
         formulas.fit(data, ColumnSelection::All)
     }
 
@@ -260,12 +260,12 @@ pub(crate) mod tests {
     /// The columns of `source` for `new` data
     fn columns(
         source: &str,
-        function: Call,
+        transform: Call,
         training: &DataFrame,
         new: &DataFrame,
     ) -> Result<DataFrame, ModelError> {
-        let function = UserFunction::Stateless(Arc::new(Function(function)));
-        Ok(design(&fit(source, function, training)?.transform(new)?))
+        let transform = UserTransform::Stateless(Arc::new(Closure(transform)));
+        Ok(design(&fit(source, transform, training)?.transform(new)?))
     }
 
     // Equality of frames ignores the names and dtypes of their columns
@@ -277,7 +277,7 @@ pub(crate) mod tests {
 
     #[test]
     fn literals_and_keywords_are_passed_on() {
-        let function = |call: &UserCall| {
+        let transform = |call: &UserCall| {
             let [
                 UserArgument::Literal(first),
                 UserArgument::Input(x),
@@ -292,7 +292,7 @@ pub(crate) mod tests {
             Ok(UserOutput::Column(x.clone()))
         };
         let data = df!("x" => [1.0, 2.0]).unwrap();
-        let columns = columns("f(3, x, 1, by=2)", function, &data, &data).unwrap();
+        let columns = columns("f(3, x, 1, by=2)", transform, &data, &data).unwrap();
         assert_same(&columns, df!("f(3, x, 1, by=2)" => [1.0, 2.0]));
     }
 
@@ -332,11 +332,11 @@ pub(crate) mod tests {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let shorter: Call = |call| Ok(UserOutput::Column(input(call).head(Some(1))));
         let text: Call = |_| Ok(UserOutput::Column(Column::new("".into(), ["a", "b"])));
-        for (function, expected) in [
+        for (transform, expected) in [
             (shorter, "(1) does not match DataFrame height (2)"),
             (text, "expected a primitive numeric dtype, received str"),
         ] {
-            let error = columns("f(x)", function, &data, &data).unwrap_err();
+            let error = columns("f(x)", transform, &data, &data).unwrap_err();
             assert!(error.to_string().ends_with(expected), "{error}");
         }
     }
@@ -354,11 +354,11 @@ pub(crate) mod tests {
     #[test]
     fn booleans_are_converted_to_numbers() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
-        let function = |call: &UserCall| {
+        let transform = |call: &UserCall| {
             let above_one = input(call).f64().unwrap().gt(1.0);
             Ok(UserOutput::Column(above_one.into_column()))
         };
-        let columns = columns("f(x)", function, &data, &data).unwrap();
+        let columns = columns("f(x)", transform, &data, &data).unwrap();
         assert_same(&columns, df!("f(x)" => [0.0, 1.0]));
     }
 

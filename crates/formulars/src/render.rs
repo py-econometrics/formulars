@@ -1,7 +1,7 @@
 use crate::formula::ComponentKey;
 use crate::parse::{Input, is_identifier, parse_scalar};
 use crate::transform::ParameterValue;
-use crate::transform::user::UserFunctions;
+use crate::transform::user::UserTransforms;
 use polars::polars_compute::decimal::DecimalFmtBuffer;
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use winnow::Parser;
@@ -11,7 +11,7 @@ pub(crate) fn render_column_name(name: &str) -> String {
         && parse_scalar
             .parse(Input {
                 input: name,
-                state: UserFunctions::default(),
+                state: UserTransforms::default(),
             })
             .is_err();
 

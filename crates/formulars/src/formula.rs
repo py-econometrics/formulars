@@ -3,7 +3,7 @@ use crate::model::{BuiltFormulas, FittedFormula, ModelError};
 use crate::parse::{FORMULA_SEPARATOR, Input, PIPE_SEPARATOR, ParseResult};
 use crate::render::{render_column_name, render_literal};
 use crate::selection::ColumnSelection;
-use crate::transform::user::UserFunctions;
+use crate::transform::user::UserTransforms;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
     IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
@@ -1155,7 +1155,7 @@ pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
         )))
         .parse(Input {
             input: source,
-            state: UserFunctions::default(),
+            state: UserTransforms::default(),
         })
 }
 
@@ -2241,7 +2241,7 @@ mod tests {
             ["y ~ x + C(g):x", "y ~ C(g):x"],
             ["y ~ C(g)", "y ~ C(g) - 1"],
         ] {
-            let together = crate::parse_many(sources, &UserFunctions::default()).unwrap();
+            let together = crate::parse_many(sources, &UserTransforms::default()).unwrap();
             let together = together.fit(&data, ColumnSelection::FullRank).unwrap();
             for (model, source) in together.iter().zip(sources) {
                 let alone = crate::parse(source).unwrap();

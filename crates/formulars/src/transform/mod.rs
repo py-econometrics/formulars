@@ -236,7 +236,7 @@ impl Transform {
             .iter()
             .flat_map(|argument| argument.values().iter().cloned())
             .collect::<Vec<_>>();
-        // A user-defined function can return any number of columns, so this is unknown until now
+        // A user-defined transform can return any number of columns, so this is unknown until now
         let expected = ArgumentCount::Exactly(arguments.len());
         if !expected.accepts(inputs.len()) {
             return Err(TransformError::InputCountMismatch {
@@ -423,7 +423,7 @@ pub enum TransformError {
     },
     NumericalError(String),
     InvalidParameter(String),
-    /// An error in a user-defined function
+    /// An error in a user-defined transform
     User(UserError),
     Polars(PolarsError),
 }

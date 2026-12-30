@@ -469,7 +469,7 @@ mod tests {
 
     fn fit_many(sources: &[&str], data: &DataFrame) -> BuiltFormulas {
         let formulas =
-            crate::parse_many(sources.iter().copied(), &crate::UserFunctions::default()).unwrap();
+            crate::parse_many(sources.iter().copied(), &crate::UserTransforms::default()).unwrap();
         formulas.fit(data, ColumnSelection::FullRank).unwrap()
     }
 
