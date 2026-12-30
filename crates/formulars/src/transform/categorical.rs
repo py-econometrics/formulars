@@ -165,10 +165,9 @@ impl CategoricalDefinition {
     }
 
     fn value_name(value: &Scalar) -> String {
-        match value.as_any_value() {
-            AnyValue::String(value) => Self::quoted(value),
-            AnyValue::StringOwned(value) => Self::quoted(&value),
-            _ => render_scalar(value),
+        match value.value().get_str() {
+            Some(text) => Self::quoted(text),
+            None => render_scalar(value),
         }
     }
 
@@ -309,11 +308,12 @@ impl CategoricalDefinition {
         }
         // A bin can't be named like an unbinned level
         for (name, _) in bins {
-            if (0..levels.len()).any(|index| {
+            if let Some(index) = (0..levels.len()).find(|&index| {
                 level_bins[index].is_none() && render_scalar(&fitted_levels[index]) == name.as_str()
             }) {
                 return Err(TransformError::InvalidParameter(format!(
-                    "bin '{name}' has the same name as an unbinned level"
+                    "bin '{name}' has the same name as an unbinned level; add {} to the bin",
+                    Self::value_name(&fitted_levels[index]),
                 )));
             }
         }
@@ -861,6 +861,25 @@ mod tests {
             "C(x, bin={'c': ['a', 'b']})",
         ] {
             assert!(fit(source, &data).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_bin_named_like_a_level_can_take_the_level_in() {
+        let labels = Column::new("x".into(), ["a", "b", "c"]);
+        let [categorical, enumeration] = native_dtypes(["a", "b", "c"]);
+        for (x, bin, members, level) in [
+            (labels.clone(), "c", "'a', 'b'", "'c'"),
+            (labels.cast(&categorical).unwrap(), "c", "'a', 'b'", "'c'"),
+            (labels.cast(&enumeration).unwrap(), "c", "'a', 'b'", "'c'"),
+            (Column::new("x".into(), [1, 2, 3]), "3", "1, 2", "3"),
+        ] {
+            let data = x.into_frame();
+            let error = fit(&format!("C(x, bin={{'{bin}': [{members}]}})"), &data).unwrap_err();
+            let suggestion = format!("unbinned level; add {level} to the bin");
+            assert!(error.to_string().ends_with(&suggestion), "{error}");
+            let source = format!("C(x, bin={{'{bin}': [{members}, {level}]}})");
+            assert_eq!(levels(&fit(&source, &data).unwrap()), [bin]);
         }
     }
 
