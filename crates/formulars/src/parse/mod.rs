@@ -9,8 +9,9 @@ use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
 use crate::transform::user::{UserFunction, UserFunctions};
 use crate::transform::{
-    CategoricalDefinition, ExpressionTransform, ParameterValue, PolynomialDefinition,
-    StandardizeDefinition, Transform, UserDefinition,
+    CategoricalDefinition, ExpressionTransform, GroupedTransform, IntegerEncodingDefinition,
+    InteractionDefinition, ParameterValue, PolynomialDefinition, StandardizeDefinition, Transform,
+    UserDefinition,
 };
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,6 +58,7 @@ enum TransformCallArgument {
 #[derive(Debug)]
 enum TransformCallError {
     UnknownTransform(String),
+    NotCallable(String),
     DuplicateKeyword {
         name: String,
     },
@@ -92,6 +94,7 @@ impl std::fmt::Display for TransformCallError {
                 )
             }
             Self::UnknownTransform(name) => write!(f, "unknown transform `{name}`"),
+            Self::NotCallable(name) => write!(f, "`{name}` can't be called in a formula"),
             Self::UnexpectedKeywords {
                 transform,
                 keywords,
@@ -909,6 +912,10 @@ fn build_call(
                 "`i` can only be used as a term",
             ));
         }
+        // Written as `| g` and `x:z` instead
+        GroupedTransform::NAME | IntegerEncodingDefinition::NAME | InteractionDefinition::NAME => {
+            return Err(TransformCallError::NotCallable(name.to_owned()));
+        }
         _ => return Err(TransformCallError::UnknownTransform(name.to_owned())),
     };
     keywords.reject_unexpected(name)?;
@@ -933,12 +940,9 @@ fn build_user_call(
     Factor::from_call(Transform::User(Fit::Unfitted(definition)), arguments)
 }
 
-/// Whether `name` is unknown, but valid as the name of a function
+/// Whether a user-defined function can be called `name`: `name(x)` must be a valid call, but of an
+/// unknown transform
 pub(crate) fn can_be_defined(name: &str) -> bool {
-    // Built-in transforms that can't be called in a formula, so they are unknown to the parser
-    if matches!(name, "F" | "G" | "interaction") {
-        return false;
-    }
     let source = format!("{name}(x)");
     let error = parse(&source).err();
     let cause = error.as_ref().and_then(|error| error.inner().cause());

@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InteractionDefinition;
 
+impl InteractionDefinition {
+    pub(crate) const NAME: &str = "interaction";
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) enum InteractionState {
     Categorical {
@@ -156,7 +160,7 @@ fn fit_combinations(left: &Codes, right: &Codes) -> Result<InteractionState, Tra
 
 impl TransformDefinition for InteractionDefinition {
     fn name(&self) -> &str {
-        "interaction"
+        Self::NAME
     }
 
     fn render(&self, arguments: &[&str]) -> PlSmallStr {

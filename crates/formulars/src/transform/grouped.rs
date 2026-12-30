@@ -15,7 +15,7 @@ pub(crate) struct GroupedTransform {
 
 impl TransformDefinition for GroupedTransform {
     fn name(&self) -> &str {
-        "G"
+        Self::NAME
     }
 
     fn expands(&self) -> bool {
@@ -47,6 +47,7 @@ impl TransformDefinition for GroupedTransform {
 }
 
 impl GroupedTransform {
+    pub(crate) const NAME: &'static str = "G";
     const INTERCEPT_PARAMETER: &'static str = "intercept";
     const GROUP_KEY: &'static str = "group";
     const LOADING_KEY: &'static str = "loading";
