@@ -1918,6 +1918,7 @@ mod tests {
             "y ~ C(x, omit=\"it's\", bin={\"b's\": [\"a\", 'say \"a\"'], 'c': 'c'})",
             "y ~ poly(x) + poly(x, 2) + poly(x, 2, raw=true)",
             "y ~ bs(x, 5) + bs(x, knots=[5, 2.123456789])",
+            "y ~ bs(x, lower_bound=-1.5, upper_bound=5, extrapolation='clip')",
             "y ~ sw(x, z) | firm:year + `firm name`[[x]]",
             "y ~ x - 1 + [a ~ z - 1]",
             "y ~ [a ~ 0] - 1",
