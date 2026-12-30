@@ -6,7 +6,7 @@ use crate::Components;
 use crate::fit::Definition;
 use crate::parse::can_be_defined;
 use crate::render::render_label;
-use polars::prelude::{Column, DataFrame, DataType, PolarsResult, Scalar};
+use polars::prelude::{Column, DataFrame, Scalar};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -79,26 +79,21 @@ pub(crate) struct UserDefinition {
 }
 
 impl UserDefinition {
-    fn call(&self, input: &PreparedInput) -> PolarsResult<UserCall> {
+    fn call(&self, input: &PreparedInput) -> UserCall {
         let columns = input.frame.columns().iter().zip(&input.fields);
         let arguments = columns
             .zip(&self.literals)
             .map(|((column, field), literal)| {
                 if let Some(literal) = literal {
-                    return Ok(UserArgument::Literal(literal.clone()));
+                    return UserArgument::Literal(literal.clone());
                 }
-                let column = match column.dtype() {
-                    // The codes of a categorical differ between processes
-                    DataType::Categorical(..) => column.cast(&DataType::String)?,
-                    _ => column.clone(),
-                };
-                Ok(UserArgument::Input(column.with_name(field.name().clone())))
+                UserArgument::Input(column.clone().with_name(field.name().clone()))
             })
-            .collect::<PolarsResult<_>>()?;
-        Ok(UserCall {
+            .collect();
+        UserCall {
             arguments,
             keywords: self.keywords.clone(),
-        })
+        }
     }
 
     /// Separates the output columns from their keys
@@ -173,7 +168,7 @@ impl Definition<UserState> for UserDefinition {
         input: &PreparedInput,
     ) -> Result<(UserState, DataFrame), TransformError> {
         let UserTransform::Stateless(transform) = &self.transform;
-        let output = transform.transform(&self.call(input)?);
+        let output = transform.transform(&self.call(input));
         self.output(output, input.frame.height())
     }
 }
@@ -183,7 +178,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::ComponentKey;
     use crate::{BuiltFormulas, ColumnSelection, ModelError};
-    use polars::prelude::{Categories, ChunkCompareEq, ChunkCompareIneq, IntoColumn, df};
+    use polars::prelude::{ChunkCompareIneq, IntoColumn, PolarsResult, df};
 
     type Call = fn(&UserCall) -> Result<Components<Column>, UserError>;
 
@@ -352,20 +347,5 @@ pub(crate) mod tests {
             "center(z)" => [Some(-1.0), None, Some(1.0)],
         );
         assert_same(&columns, expected);
-    }
-
-    #[test]
-    fn categoricals_are_passed_as_text() {
-        let dtype = DataType::from_categories(Categories::global());
-        let firm = Column::new("firm".into(), ["a", "b"]).cast(&dtype).unwrap();
-        let data = firm.into_frame();
-        let is_a = |call: &UserCall| {
-            let is_a = input(call).str().unwrap().equal("a");
-            Ok(Components::Single(
-                is_a.into_column().cast(&DataType::Float64)?,
-            ))
-        };
-        let columns = columns("f(firm)", is_a, &data, &data).unwrap();
-        assert_same(&columns, df!("f(firm)" => [1.0, 0.0]));
     }
 }
