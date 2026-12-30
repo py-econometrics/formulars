@@ -1,11 +1,12 @@
 use crate::fit::Mode;
 use crate::formula::{
     BuiltFactors, FittedExpression, FittedTerm, Role, Term, ValidationError, evaluate_terms,
-    input_names, parse_one, restore_factors, save_factors,
+    input_names, parse_one, restore_factors, save_factors, user_transforms,
 };
 use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
 use crate::transform::TransformError;
+use crate::transform::user::UserTransforms;
 use crate::{BuiltFixedEffect, Formula, FormulaColumn};
 use polars::error::{PolarsError, PolarsResult};
 use polars::prelude::{BooleanChunked, Column, DataFrame, PlSmallStr, Scalar};
@@ -91,7 +92,7 @@ impl FittedFormula {
     pub fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
         let expression = self.expression(role)?;
 
-        let query = parse_term(source, role)
+        let query = parse_term(source, role, &user_transforms(&self.all_terms()))
             .map_err(|error| SelectionError::InvalidQuery(error.to_string()))?;
 
         let selected = expression.select_terms(&query)?;
@@ -134,8 +135,14 @@ impl FittedFormulas {
         self.entries.is_empty()
     }
 
+    /// The user-defined transforms that the formulas call
+    pub fn user_transforms(&self) -> UserTransforms {
+        let terms = self.iter().flat_map(FittedFormula::all_terms);
+        user_transforms(&terms.collect::<Vec<_>>())
+    }
+
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&FittedFormula>> {
-        let formula = parse_one(source)?;
+        let formula = parse_one(source, &self.user_transforms())?;
         Ok(self.iter().find(|fitted| fitted.formula == formula))
     }
 
@@ -183,7 +190,12 @@ impl FittedFormulas {
         Ok(output)
     }
 
-    pub fn restore(mut input: &[u8]) -> Result<Self, ModelError> {
+    pub fn restore(input: &[u8]) -> Result<Self, ModelError> {
+        Self::restore_with(input, &UserTransforms::default())
+    }
+
+    /// Restores formulas that can call `transforms`
+    pub fn restore_with(mut input: &[u8], transforms: &UserTransforms) -> Result<Self, ModelError> {
         let version: String = decode::from_read(&mut input)?;
         if version != VERSION {
             return Err(ModelError::Saved(format!(
@@ -194,8 +206,8 @@ impl FittedFormulas {
         let formulas = formulas
             .iter()
             .map(|(source, selection)| {
-                let formula =
-                    parse_one(source).map_err(|error| ModelError::Saved(error.to_string()))?;
+                let formula = parse_one(source, transforms)
+                    .map_err(|error| ModelError::Saved(error.to_string()))?;
                 Ok((formula, *selection))
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
@@ -352,7 +364,7 @@ impl BuiltFormulas {
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&BuiltFormula>> {
-        let formula = parse_one(source)?;
+        let formula = parse_one(source, &self.fitted().user_transforms())?;
         Ok(self.get(&formula))
     }
 
@@ -491,6 +503,61 @@ mod tests {
 
     fn mask(valid: &BooleanChunked) -> Vec<bool> {
         valid.iter().map(Option::unwrap).collect()
+    }
+
+    mod transforms {
+        use super::*;
+        use crate::transform::user::tests::{Closure, input};
+        use crate::{Components, UserTransform, UserTransforms};
+        use std::sync::Arc;
+
+        fn transforms() -> UserTransforms {
+            let double = Closure(|call| Ok(Components::Single(input(call) * 2.0)));
+            let double = UserTransform::Stateless(Arc::new(double));
+            let transforms = ["double", "unused"].map(|name| (name.to_owned(), double.clone()));
+            UserTransforms::new(transforms).unwrap()
+        }
+
+        fn data() -> DataFrame {
+            df!("y" => [1.0, 2.0, 4.0], "x" => [1.0, 5.0, 3.0], "z" => [2.0, 1.0, 1.0]).unwrap()
+        }
+
+        fn fit(source: &str) -> BuiltFormulas {
+            let formulas = crate::parse_many([source], &transforms()).unwrap();
+            formulas.fit(&data(), ColumnSelection::FullRank).unwrap()
+        }
+
+        #[test]
+        fn formulas_that_call_transforms_are_found_by_their_source() {
+            let source = "y ~ z + double(x)";
+            let formulas = crate::parse_many([source], &transforms()).unwrap();
+            assert!(formulas.get_by_str(source).unwrap().is_some());
+            let models = fit(source);
+            assert!(models.get_by_str(source).unwrap().is_some());
+            assert!(models.fitted().get_by_str(source).unwrap().is_some());
+        }
+
+        #[test]
+        fn terms_that_call_transforms_can_be_selected() {
+            let models = fit("y ~ z + double(x)");
+            let model = models.iter().next().unwrap();
+            let selected = model.select_terms("double(x)", Role::Independent);
+            assert_eq!(names(&selected.unwrap()), ["double(x)"]);
+        }
+
+        #[test]
+        fn formulas_are_restored_with_the_transforms_that_they_call() {
+            let models = fit("y ~ x + [z ~ log(double(x))]");
+            let fitted = models.fitted();
+            let called = fitted.user_transforms();
+            assert!(called.transforms().keys().eq(["double"]));
+
+            let saved = fitted.save().unwrap();
+            let restored = FittedFormulas::restore_with(&saved, &called).unwrap();
+            assert_eq!(format!("{restored:?}"), format!("{fitted:?}"));
+            let error = FittedFormulas::restore(&saved).unwrap_err();
+            assert!(error.to_string().contains("unknown transform `double`"));
+        }
     }
 
     mod saved {

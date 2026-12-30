@@ -3,7 +3,7 @@ use crate::model::{BuiltFormulas, FittedFormula, ModelError};
 use crate::parse::{FORMULA_SEPARATOR, Input, PIPE_SEPARATOR, ParseResult};
 use crate::render::{render_column_name, render_literal};
 use crate::selection::ColumnSelection;
-use crate::transform::user::UserTransforms;
+use crate::transform::user::{UserDefinition, UserTransforms};
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
     IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
@@ -1112,8 +1112,14 @@ impl Formulas {
         input_names(&terms)
     }
 
+    /// The user-defined transforms that the formulas call
+    pub fn user_transforms(&self) -> UserTransforms {
+        let terms: Vec<&Term> = self.iter().flat_map(Formula::all_terms).collect();
+        user_transforms(&terms)
+    }
+
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&Formula>> {
-        let query = parse_one(source)?;
+        let query = parse_one(source, &self.user_transforms())?;
         Ok(self.iter().find(|formula| **formula == query))
     }
 
@@ -1151,8 +1157,11 @@ impl Formulas {
     }
 }
 
-pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
-    let mut formulas = crate::parse(source)?;
+pub(crate) fn parse_one<'a>(
+    source: &'a str,
+    transforms: &UserTransforms,
+) -> ParseResult<'a, Formula> {
+    let mut formulas = crate::parse_many([source], transforms)?;
     if formulas.len() == 1 {
         return Ok(formulas.formulas.pop().expect("exactly one formula"));
     }
@@ -1658,6 +1667,22 @@ pub(crate) fn input_names(terms: &[&Term]) -> BTreeSet<PlSmallStr> {
         .collect()
 }
 
+pub(crate) fn user_transforms(terms: &[&Term]) -> UserTransforms {
+    let scheduled = schedule_factors(terms);
+    let transforms = scheduled
+        .iter()
+        .filter_map(|factor| match factor.call()?.transform {
+            Transform::User(user) => {
+                let UserDefinition {
+                    name, transform, ..
+                } = user.definition();
+                Some((name.clone(), transform.clone()))
+            }
+            _ => None,
+        });
+    UserTransforms::new(transforms).expect("the names were checked before parsing")
+}
+
 pub(crate) fn evaluate_terms(
     terms: &[&Term],
     data: &DataFrame,
@@ -1856,7 +1881,7 @@ mod tests {
     use polars::prelude::{CategoricalPhysical, Categories, FrozenCategories};
 
     fn formula(source: &str) -> Formula {
-        parse_one(source).unwrap()
+        parse_one(source, &UserTransforms::default()).unwrap()
     }
 
     /// The first model of `source`, which keeps linearly dependent columns
@@ -1951,7 +1976,11 @@ mod tests {
         ] {
             for formula in &crate::parse(source).unwrap() {
                 let displayed = formula.to_string();
-                assert_eq!(&parse_one(&displayed).unwrap(), formula, "{displayed}");
+                assert_eq!(
+                    &parse_one(&displayed, &UserTransforms::default()).unwrap(),
+                    formula,
+                    "{displayed}"
+                );
             }
         }
     }
