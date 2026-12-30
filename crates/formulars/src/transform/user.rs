@@ -6,19 +6,30 @@ use crate::render::render_label;
 use crate::{Components, Formula, Term};
 use polars::prelude::{Column, DataFrame, Scalar};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
 pub type UserError = Box<dyn std::error::Error + Send + Sync>;
 
-pub trait StatelessTransform: Debug + Send + Sync {
+pub trait StatelessTransform: Any + Debug + Send + Sync {
     fn transform(&self, call: &UserCall) -> Result<Components<Column>, UserError>;
 }
 
 #[derive(Clone, Debug)]
 pub enum UserTransform {
     Stateless(Arc<dyn StatelessTransform>),
+}
+
+impl UserTransform {
+    /// The value that was passed in, if its type is `T`
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        let transform: &dyn Any = match self {
+            Self::Stateless(transform) => transform.as_ref(),
+        };
+        transform.downcast_ref()
+    }
 }
 
 impl PartialEq for UserTransform {

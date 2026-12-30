@@ -1,9 +1,11 @@
 """Type declarations for the native extension."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import ClassVar, TypeAlias
 
 import polars
+
+from ._transforms import Output
 
 ParameterValue: TypeAlias = (
     bool
@@ -150,5 +152,6 @@ class Role:
     Independent: ClassVar[Role]
     FixedEffect: ClassVar[Role]
 
-def parse(formulas: str) -> Formulas: ...
-def parse_many(formulas: Sequence[str]) -> Formulas: ...
+def parse_many(
+    formulas: Sequence[str], transforms: Mapping[str, Callable[..., Output]]
+) -> Formulas: ...

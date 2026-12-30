@@ -19,6 +19,7 @@ rust = ">=1.85"
 maturin = ">=1.7,<2"
 uv = ">=0.4"
 pytest = ">=8"
+numpy = ">=2"
 polars = "==2.1.0"
 
 [feature.dev.dependencies]
