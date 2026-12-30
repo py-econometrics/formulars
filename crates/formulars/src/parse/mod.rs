@@ -845,6 +845,7 @@ fn build_call(
         "pow" => Transform::Expression(ExpressionTransform::POW),
         "center" => Transform::Standardize(Fit::Unfitted(StandardizeDefinition::CENTER)),
         "scale" => Transform::Standardize(Fit::Unfitted(StandardizeDefinition::SCALE)),
+        "standardize" => Transform::Standardize(Fit::Unfitted(StandardizeDefinition::STANDARDIZE)),
         "C" => {
             let omit = keywords.remove(CategoricalDefinition::OMIT_PARAMETER);
             let keep = keywords.remove(CategoricalDefinition::KEEP_PARAMETER);
@@ -1322,6 +1323,7 @@ mod tests {
             "pow(z, x)",
             "center(x)",
             "scale(x)",
+            "standardize(x)",
             "poly(x, degree=2, raw=true)",
             "C(log(x))",
             // Merging the calls would hide that one argument is missing
