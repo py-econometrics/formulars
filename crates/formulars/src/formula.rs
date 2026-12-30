@@ -1917,6 +1917,7 @@ mod tests {
             "y ~ C(`group name`, omit='a') + C(g, keep=['a', 'b']) + C(h, ref=1)",
             "y ~ C(x, omit=\"it's\", bin={\"b's\": [\"a\", 'say \"a\"'], 'c': 'c'})",
             "y ~ poly(x) + poly(x, 2) + poly(x, 2, raw=true)",
+            "y ~ bs(x, 5) + bs(x, knots=[5, 2.123456789])",
             "y ~ sw(x, z) | firm:year + `firm name`[[x]]",
             "y ~ x - 1 + [a ~ z - 1]",
             "y ~ [a ~ 0] - 1",

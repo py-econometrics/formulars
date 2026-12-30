@@ -13,21 +13,25 @@ use polars::prelude::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SplineDefinition {
     /// The number of columns
     df: usize,
+    /// The inner knots in ascending order, or `None` for quantiles of the training data
+    knots: Option<Vec<f64>>,
     degree: usize,
     include_intercept: bool,
 }
 
 impl SplineDefinition {
     pub(crate) const DF_PARAMETER: &str = "df";
+    pub(crate) const KNOTS_PARAMETER: &str = "knots";
     pub(crate) const DEGREE_PARAMETER: &str = "degree";
     pub(crate) const INTERCEPT_PARAMETER: &str = "include_intercept";
 
     pub(crate) fn from_parameters(
         df: Option<ParameterValue>,
+        knots: Option<ParameterValue>,
         degree: Option<ParameterValue>,
         include_intercept: Option<ParameterValue>,
     ) -> Result<Self, TransformError> {
@@ -42,7 +46,27 @@ impl SplineDefinition {
             }
         };
         let minimum = degree + usize::from(include_intercept);
-        let df = count(Self::DF_PARAMETER, df)?.unwrap_or(minimum);
+        let (df, knots) = match (df, knots) {
+            (df, None) => (count(Self::DF_PARAMETER, df)?.unwrap_or(minimum), None),
+            (None, Some(ParameterValue::List(knots))) => {
+                let mut knots = knots
+                    .into_iter()
+                    .map(|knot| number(Self::KNOTS_PARAMETER, &ParameterValue::Scalar(knot)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                knots.sort_by(f64::total_cmp);
+                (minimum + knots.len(), Some(knots))
+            }
+            (None, Some(_)) => {
+                return Err(TransformError::InvalidParameter(
+                    "`knots` must be a list".into(),
+                ));
+            }
+            (Some(_), Some(_)) => {
+                return Err(TransformError::InvalidParameter(
+                    "`df` and `knots` are mutually exclusive".into(),
+                ));
+            }
+        };
         if df < minimum {
             return Err(TransformError::InvalidParameter(format!(
                 "`df` must be at least {minimum}"
@@ -50,6 +74,7 @@ impl SplineDefinition {
         }
         Ok(Self {
             df,
+            knots,
             degree,
             include_intercept,
         })
@@ -84,11 +109,25 @@ fn count(name: &str, value: Option<ParameterValue>) -> Result<Option<usize>, Tra
     }
 }
 
+fn number(name: &str, value: &ParameterValue) -> Result<f64, TransformError> {
+    match scalar(value) {
+        Some(AnyValue::Int64(value)) => Ok(value as f64),
+        Some(AnyValue::Float64(value)) => Ok(value),
+        _ => Err(TransformError::InvalidParameter(format!(
+            "`{name}` must be a number"
+        ))),
+    }
+}
+
 /// Renders `value` as it is written in a formula
 fn render_parameter(value: &ParameterValue) -> String {
     match value {
         ParameterValue::Scalar(value) => render_scalar(value),
-        _ => unreachable!("every parameter is a scalar"),
+        ParameterValue::List(values) => {
+            let values = values.iter().map(render_scalar).collect::<Vec<_>>();
+            format!("[{}]", values.join(", "))
+        }
+        ParameterValue::Map(_) => unreachable!("no parameter is a map"),
     }
 }
 
@@ -106,11 +145,18 @@ impl TransformDefinition for SplineDefinition {
     }
 
     fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
-        BTreeMap::from([
-            (
+        let knots = match &self.knots {
+            None => (
                 Self::DF_PARAMETER,
                 ParameterValue::Scalar(Scalar::from(self.df as i64)),
             ),
+            Some(knots) => (
+                Self::KNOTS_PARAMETER,
+                ParameterValue::List(knots.iter().copied().map(Scalar::from).collect()),
+            ),
+        };
+        BTreeMap::from([
+            knots,
             (
                 Self::DEGREE_PARAMETER,
                 ParameterValue::Scalar(Scalar::from(self.degree as i64)),
@@ -193,7 +239,15 @@ impl Definition<SplineState> for SplineDefinition {
             ));
         }
 
-        let quantiles = self.df - self.degree - usize::from(self.include_intercept);
+        let given = self.knots.as_deref().unwrap_or_default();
+        if let Some(knot) = given.iter().find(|&&knot| knot < lower || knot > upper) {
+            return Err(TransformError::InvalidParameter(format!(
+                "the knot {knot} is outside of the bounds {lower} and {upper}"
+            )));
+        }
+
+        // Zero if the knots are given
+        let quantiles = self.df - self.degree - usize::from(self.include_intercept) - given.len();
         let mut knots = vec![lower; self.degree + 1];
         // R and Formulaic round the probabilities like this. Among tied values, the last digit can
         // decide whether a knot equals them or lies just above
@@ -203,6 +257,7 @@ impl Definition<SplineState> for SplineDefinition {
             let knot = values.quantile_reduce(probability, QuantileMethod::Linear)?;
             knots.push(knot.as_any_value().try_extract::<f64>()?);
         }
+        knots.extend(given);
         knots.resize(knots.len() + self.degree + 1, upper);
         Ok(SplineState { knots })
     }
@@ -313,6 +368,23 @@ mod tests {
         let training = [0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0, 4.0, 5.0, 6.0, 7.0];
         let expected = [0.0, 1.0, 0.0, 0.0, 0.0];
         assert_row("bs(x, 5, degree=1)", &training, 3.0, &expected);
+    }
+
+    #[test]
+    fn given_knots_replace_the_quantiles() {
+        let training = [0.0, 1.0, 2.0, 8.0];
+        assert_row("bs(x, knots=[4], degree=1)", &training, 1.0, &[0.25, 0.0]);
+        // As in R, knots on the upper bound move the largest value to another column
+        let source = "bs(x, knots=[8, 8], degree=1)";
+        assert_row(source, &training, 8.0, &[0.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn given_knots_must_be_in_the_range_of_the_data() {
+        let data = data(&[0.0, 8.0]);
+        for source in ["bs(x, knots=[-1])", "bs(x, knots=[4, 9])"] {
+            assert!(columns(source, &data, &data).is_err(), "{source}");
+        }
     }
 
     #[test]

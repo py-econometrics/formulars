@@ -892,9 +892,10 @@ fn build_call(
                 return Err(TransformCallError::invalid_parameter("bs", message));
             }
             let df = keywords.remove(SplineDefinition::DF_PARAMETER);
+            let knots = keywords.remove(SplineDefinition::KNOTS_PARAMETER);
             let degree = keywords.remove(SplineDefinition::DEGREE_PARAMETER);
             let intercept = keywords.remove(SplineDefinition::INTERCEPT_PARAMETER);
-            let definition = SplineDefinition::from_parameters(df, degree, intercept)
+            let definition = SplineDefinition::from_parameters(df, knots, degree, intercept)
                 .map_err(|error| TransformCallError::invalid_parameter("bs", error))?;
 
             Transform::Bs(Fit::Unfitted(definition))
@@ -1409,6 +1410,10 @@ mod tests {
                 "bs(x, include_intercept=true, degree=2)",
                 "degree=2, df=3, include_intercept=True",
             ),
+            (
+                "bs(x, knots=[5, 2.123456789])",
+                "degree=3, include_intercept=False, knots=[2.123456789, 5.0]",
+            ),
         ] {
             let source = format!("y ~ {source}");
             assert_eq!(expand(&source), [format!("y ~ 1 + bs(x, {expected})")]);
@@ -1426,6 +1431,9 @@ mod tests {
             "bs(x, 3.0)",
             "bs(x, degree=0)",
             "bs(x, include_intercept=1)",
+            "bs(x, 5, knots=[1])",
+            "bs(x, knots=1)",
+            "bs(x, knots=['a'])",
             "bs(x, unknown=1)",
         ] {
             assert!(parse(&format!("y ~ {source}")).is_err(), "{source}");
