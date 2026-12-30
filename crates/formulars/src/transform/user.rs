@@ -1,10 +1,8 @@
-//! Transforms that the caller supplies, for example from Python
-
-use super::input::PreparedInput;
+use super::input::{PreparedInput, output_column_name};
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::Components;
 use crate::fit::Definition;
-use crate::parse::can_be_defined;
+use crate::parse::{is_built_in, is_identifier};
 use crate::render::render_label;
 use polars::prelude::{Column, DataFrame, Scalar};
 use serde::{Deserialize, Serialize};
@@ -12,13 +10,8 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-/// The error of a user-defined transform
 pub type UserError = Box<dyn std::error::Error + Send + Sync>;
 
-/// A transform without state. It receives all rows, and is called again for new data.
-///
-/// Rows with equal arguments must get equal values: `y ~ f(k) | k` leaves out `f(k)`, because the
-/// fixed effect already contains every function of `k`.
 pub trait StatelessTransform: Debug + Send + Sync {
     fn transform(&self, call: &UserCall) -> Result<Components<Column>, UserError>;
 }
@@ -28,7 +21,6 @@ pub enum UserTransform {
     Stateless(Arc<dyn StatelessTransform>),
 }
 
-/// Compares by identity, because Rust can't compare what two functions do
 impl PartialEq for UserTransform {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -37,7 +29,6 @@ impl PartialEq for UserTransform {
     }
 }
 
-/// The arguments of a call
 pub struct UserCall {
     pub arguments: Vec<UserArgument>,
     pub keywords: BTreeMap<String, ParameterValue>,
@@ -48,32 +39,38 @@ pub enum UserArgument {
     Literal(Scalar),
 }
 
-/// Transforms that formulas can call besides the built-in ones
 #[derive(Clone, Debug, Default)]
-pub struct UserTransforms(Arc<BTreeMap<String, UserTransform>>);
+pub struct UserTransforms {
+    transforms: Arc<BTreeMap<String, UserTransform>>,
+}
 
 impl UserTransforms {
     pub fn new(
         transforms: impl IntoIterator<Item = (String, UserTransform)>,
     ) -> Result<Self, String> {
         let transforms = transforms.into_iter().collect::<BTreeMap<_, _>>();
-        match transforms.keys().find(|name| !can_be_defined(name)) {
-            Some(name) => Err(format!("`{name}` is built in or not a valid name")),
-            None => Ok(Self(Arc::new(transforms))),
+        for name in transforms.keys() {
+            if !is_identifier(name) {
+                return Err(format!("`{name}` is not a valid name"));
+            }
+            if is_built_in(name) {
+                return Err(format!("`{name}` is built in"));
+            }
         }
+        Ok(Self {
+            transforms: Arc::new(transforms),
+        })
     }
 
-    pub(crate) fn get(&self, name: &str) -> Option<&UserTransform> {
-        self.0.get(name)
+    pub fn transforms(&self) -> &BTreeMap<String, UserTransform> {
+        &self.transforms
     }
 }
 
-/// A call of `transform`
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UserDefinition {
     pub(crate) name: String,
     pub(crate) transform: UserTransform,
-    /// The value of each argument that is a literal
     pub(crate) literals: Vec<Option<Scalar>>,
     pub(crate) keywords: BTreeMap<String, ParameterValue>,
 }
@@ -94,24 +91,6 @@ impl UserDefinition {
             arguments,
             keywords: self.keywords.clone(),
         }
-    }
-
-    /// Separates the output columns from their keys
-    fn output(
-        &self,
-        output: Result<Components<Column>, UserError>,
-        height: usize,
-    ) -> Result<(UserState, DataFrame), TransformError> {
-        let output = output.map_err(TransformError::User)?;
-        let columns = output.clone().into_vec().into_iter().map(|(key, column)| {
-            // A `DataFrame` rejects equal names, and with them equal keys
-            column.with_name(self.column_name(&[], key.as_ref()))
-        });
-        let columns = columns.collect();
-        let state = UserState {
-            components: output.map(|_| ()),
-        };
-        Ok((state, DataFrame::new(height, columns)?))
     }
 }
 
@@ -138,7 +117,6 @@ impl TransformDefinition for UserDefinition {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct UserState {
-    /// The keys of the output columns
     pub(super) components: Components<()>,
 }
 
@@ -147,7 +125,8 @@ impl Definition<UserState> for UserDefinition {
     type Output = DataFrame;
 
     fn fit(&self, input: &PreparedInput) -> Result<UserState, TransformError> {
-        Ok(self.fit_transform(input)?.0)
+        let (state, _) = self.fit_transform(input)?;
+        Ok(state)
     }
 
     fn transform(
@@ -168,8 +147,18 @@ impl Definition<UserState> for UserDefinition {
         input: &PreparedInput,
     ) -> Result<(UserState, DataFrame), TransformError> {
         let UserTransform::Stateless(transform) = &self.transform;
-        let output = transform.transform(&self.call(input));
-        self.output(output, input.frame.height())
+        let output = transform
+            .transform(&self.call(input))
+            .map_err(TransformError::User)?;
+        let components = output.clone().map(|_| ());
+        let columns = output
+            .into_vec()
+            .into_iter()
+            .enumerate()
+            .map(|(position, (_, column))| column.with_name(output_column_name(position)))
+            .collect();
+        let output = DataFrame::new(input.frame.height(), columns)?;
+        Ok((UserState { components }, output))
     }
 }
 

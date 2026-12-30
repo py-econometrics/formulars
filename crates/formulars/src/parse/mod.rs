@@ -320,7 +320,7 @@ fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
 
 fn parse_transform_call(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let name = terminated(take_while(1.., is_identifier_character), '(').parse_next(cursor)?;
-    let transform = cursor.state.get(name).cloned();
+    let transform = cursor.state.transforms().get(name).cloned();
     cut_err(parse_transform_arguments.try_map(|arguments| {
         let (positional, keywords) = split_arguments(arguments)?;
         match &transform {
@@ -933,10 +933,9 @@ fn build_user_call(
     Factor::from_call(Transform::User(Fit::Unfitted(definition)), arguments)
 }
 
-/// Whether a user-defined transform can be called `name`
-pub(crate) fn can_be_defined(name: &str) -> bool {
+pub(crate) fn is_built_in(name: &str) -> bool {
     let call = build_call(name, Vec::new(), Keywords::default());
-    is_identifier(name) && matches!(call, Err(TransformCallError::UnknownTransform(_)))
+    !matches!(call, Err(TransformCallError::UnknownTransform(_)))
 }
 
 fn split_arguments(
@@ -1826,12 +1825,20 @@ mod tests {
     }
 
     #[test]
-    fn transforms_need_a_new_and_valid_name() {
+    fn transforms_cannot_shadow_built_in_names() {
         for name in [
             "log", "exp", "sqrt", "add", "sub", "mul", "div", "pow", "center", "scale", "C",
-            "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "F", "G", "", "a b", "f(x) + g",
+            "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "F", "G",
         ] {
-            let expected = format!("`{name}` is built in or not a valid name");
+            let expected = format!("`{name}` is built in");
+            assert_eq!(transforms(name).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn transforms_need_a_valid_name() {
+        for name in ["", "a b", "f(x) + g"] {
+            let expected = format!("`{name}` is not a valid name");
             assert_eq!(transforms(name).unwrap_err(), expected);
         }
     }
