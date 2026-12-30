@@ -7,6 +7,7 @@ mod integer;
 mod interaction;
 mod polynomial;
 mod render;
+mod spline;
 mod standardize;
 pub mod state;
 
@@ -20,6 +21,8 @@ pub(crate) use input::validate_numeric_field;
 pub(crate) use integer::IntegerEncodingDefinition;
 pub(crate) use interaction::{InteractionDefinition, InteractionState};
 pub(crate) use polynomial::PolynomialDefinition;
+pub(crate) use spline::SplineDefinition;
+use spline::SplineState;
 pub(crate) use standardize::StandardizeDefinition;
 use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
@@ -126,6 +129,7 @@ pub(crate) enum Transform {
     Expression(ExpressionTransform),
     C(Fit<CategoricalDefinition, CategoricalState>),
     Poly(Fit<PolynomialDefinition, PolynomialState>),
+    Bs(Fit<SplineDefinition, SplineState>),
     Standardize(Fit<StandardizeDefinition, StandardizeState>),
     F(Fit<IntegerEncodingDefinition, IntegerEncodingState>),
     G(GroupedTransform),
@@ -190,6 +194,7 @@ impl Transform {
             Self::Expression(expression) => expression,
             Self::C(categorical) => categorical.definition(),
             Self::Poly(polynomial) => polynomial.definition(),
+            Self::Bs(spline) => spline.definition(),
             Self::Standardize(standardize) => standardize.definition(),
             Self::F(integer) => integer.definition(),
             Self::G(grouped) => grouped,
@@ -245,6 +250,7 @@ impl Transform {
         match self {
             Self::C(_) | Self::F(_) => true,
             Self::Poly(_)
+            | Self::Bs(_)
             | Self::Standardize(_)
             | Self::Interaction(_)
             | Self::Expression(_)
@@ -281,6 +287,10 @@ impl Transform {
                 let (fitted, output) = polynomial.evaluate(&self.input(arguments)?, mode)?;
                 (fitted.map(Self::Poly), output.into())
             }
+            Self::Bs(spline) => {
+                let (fitted, output) = spline.evaluate(&self.input(arguments)?, mode)?;
+                (fitted.map(Self::Bs), output.into())
+            }
             Self::Standardize(standardize) => {
                 let (fitted, output) = standardize.evaluate(&self.input(arguments)?, mode)?;
                 (fitted.map(Self::Standardize), output.into())
@@ -308,6 +318,7 @@ impl Transform {
             Self::C(categorical) => categorical.save(output),
             Self::Interaction(interaction) => interaction.save(output),
             Self::Poly(polynomial) => polynomial.save(output),
+            Self::Bs(spline) => spline.save(output),
             Self::Standardize(standardize) => standardize.save(output),
             Self::F(integer) => integer.save(output),
             Self::Expression(_) | Self::G(_) => Ok(()),
@@ -319,6 +330,7 @@ impl Transform {
             Self::C(categorical) => Self::C(categorical.restore(input)?),
             Self::Interaction(interaction) => Self::Interaction(interaction.restore(input)?),
             Self::Poly(polynomial) => Self::Poly(polynomial.restore(input)?),
+            Self::Bs(spline) => Self::Bs(spline.restore(input)?),
             Self::Standardize(standardize) => Self::Standardize(standardize.restore(input)?),
             Self::F(integer) => Self::F(integer.restore(input)?),
             Self::Expression(expression) => Self::Expression(expression.clone()),
@@ -333,6 +345,10 @@ impl Transform {
             Self::Poly(polynomial) => {
                 polynomial.fitted_state()?;
                 polynomial.definition().components()
+            }
+            Self::Bs(spline) => {
+                spline.fitted_state()?;
+                spline.definition().components()
             }
             Self::Standardize(standardize) => {
                 standardize.fitted_state()?;
@@ -355,6 +371,7 @@ impl Transform {
         match self {
             Self::C(categorical) => categorical.state().map(|_| TransformState::default()),
             Self::Poly(polynomial) => polynomial.state().map(|_| TransformState::default()),
+            Self::Bs(spline) => spline.state().map(|_| TransformState::default()),
             Self::Standardize(standardize) => {
                 standardize.state().map(|_| TransformState::default())
             }
@@ -455,6 +472,7 @@ mod tests {
                 "center(x)",
                 "scale(x)",
                 "poly(x, 1)",
+                "bs(x)",
                 "poly(x, 1, raw=true)",
             ] {
                 let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();

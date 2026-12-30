@@ -1,0 +1,343 @@
+//! `bs(x)`, the B-spline basis of R's `splines::bs()`, which learns its knots from `x` when
+//! fitting and reuses them when transforming new data.
+
+use super::input::{PreparedInput, output_column_name, validate_numeric_field};
+use super::render::render_scalar;
+use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError, call_name};
+use crate::fit::Definition;
+use crate::formula::ComponentKey;
+use polars::prelude::{
+    AnyValue, Column, DataFrame, DataType, Float64Chunked, IntoColumn, PlSmallStr, QuantileMethod,
+    Scalar,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SplineDefinition {
+    /// The number of columns
+    df: usize,
+    degree: usize,
+    include_intercept: bool,
+}
+
+impl SplineDefinition {
+    pub(crate) const DF_PARAMETER: &str = "df";
+    pub(crate) const DEGREE_PARAMETER: &str = "degree";
+    pub(crate) const INTERCEPT_PARAMETER: &str = "include_intercept";
+
+    pub(crate) fn from_parameters(
+        df: Option<ParameterValue>,
+        degree: Option<ParameterValue>,
+        include_intercept: Option<ParameterValue>,
+    ) -> Result<Self, TransformError> {
+        let degree = count(Self::DEGREE_PARAMETER, degree)?.unwrap_or(3);
+        let include_intercept = match include_intercept.as_ref().map(scalar) {
+            None => false,
+            Some(Some(AnyValue::Boolean(value))) => value,
+            Some(_) => {
+                return Err(TransformError::InvalidParameter(
+                    "`include_intercept` must be a boolean".into(),
+                ));
+            }
+        };
+        let minimum = degree + usize::from(include_intercept);
+        let df = count(Self::DF_PARAMETER, df)?.unwrap_or(minimum);
+        if df < minimum {
+            return Err(TransformError::InvalidParameter(format!(
+                "`df` must be at least {minimum}"
+            )));
+        }
+        Ok(Self {
+            df,
+            degree,
+            include_intercept,
+        })
+    }
+
+    /// The position of the first basis function that is a column
+    fn first(&self) -> usize {
+        usize::from(!self.include_intercept)
+    }
+
+    pub(super) fn components(&self) -> Vec<ComponentKey> {
+        (self.first()..self.first() + self.df)
+            .map(|position| ComponentKey::Scalar(Scalar::from(position as i64)))
+            .collect()
+    }
+}
+
+fn scalar(value: &ParameterValue) -> Option<AnyValue<'_>> {
+    match value {
+        ParameterValue::Scalar(value) => Some(value.as_any_value()),
+        _ => None,
+    }
+}
+
+fn count(name: &str, value: Option<ParameterValue>) -> Result<Option<usize>, TransformError> {
+    match value.as_ref().map(scalar) {
+        None => Ok(None),
+        Some(Some(AnyValue::Int64(value @ 1..))) => Ok(Some(value as usize)),
+        Some(_) => Err(TransformError::InvalidParameter(format!(
+            "`{name}` must be a positive integer"
+        ))),
+    }
+}
+
+/// Renders `value` as it is written in a formula
+fn render_parameter(value: &ParameterValue) -> String {
+    match value {
+        ParameterValue::Scalar(value) => render_scalar(value),
+        _ => unreachable!("every parameter is a scalar"),
+    }
+}
+
+impl TransformDefinition for SplineDefinition {
+    fn name(&self) -> &'static str {
+        "bs"
+    }
+
+    fn expands(&self) -> bool {
+        true
+    }
+
+    fn argument_count(&self) -> ArgumentCount {
+        ArgumentCount::Exactly(1)
+    }
+
+    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+        BTreeMap::from([
+            (
+                Self::DF_PARAMETER,
+                ParameterValue::Scalar(Scalar::from(self.df as i64)),
+            ),
+            (
+                Self::DEGREE_PARAMETER,
+                ParameterValue::Scalar(Scalar::from(self.degree as i64)),
+            ),
+            (
+                Self::INTERCEPT_PARAMETER,
+                ParameterValue::Scalar(Scalar::from(self.include_intercept)),
+            ),
+        ])
+    }
+
+    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
+        let keywords = self
+            .parameters()
+            .iter()
+            .map(|(name, value)| format!("{name}={}", render_parameter(value)))
+            .collect::<Vec<_>>();
+        let keywords = keywords.iter().map(String::as_str);
+        call_name(self.name(), arguments.iter().copied().chain(keywords))
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct SplineState {
+    /// The knots in ascending order, with each boundary repeated `degree + 1` times
+    knots: Vec<f64>,
+}
+
+impl SplineState {
+    /// Computes the `values.len()` basis functions that are not zero at `x`, and returns the
+    /// position of the first one
+    fn evaluate(&self, x: f64, values: &mut [f64]) -> usize {
+        let knots = &self.knots;
+        let degree = values.len() - 1;
+        // The interval between two knots that holds `x`. The last one is closed, so that it holds the
+        // upper bound even if it has no width because an inner knot lies there too
+        let next = knots
+            .partition_point(|&knot| knot <= x)
+            .min(knots.len() - values.len());
+
+        // Cox-de Boor: the functions of each degree are weighted sums of those one degree lower
+        values[0] = 1.0;
+        for order in 1..=degree {
+            let mut carried = 0.0;
+            for index in 0..order {
+                let (left, right) = (knots[next + index - order], knots[next + index]);
+                if left == right {
+                    // Without a width, the function keeps all of its weight
+                    values[index] += carried;
+                    carried = 0.0;
+                    continue;
+                }
+                let scaled = values[index] / (right - left);
+                values[index] = carried + (right - x) * scaled;
+                carried = (x - left) * scaled;
+            }
+            values[order] = carried;
+        }
+        next - 1 - degree
+    }
+}
+
+impl Definition<SplineState> for SplineDefinition {
+    type Input = PreparedInput;
+    type Output = DataFrame;
+
+    fn fit(&self, inputs: &PreparedInput) -> Result<SplineState, TransformError> {
+        let (field, input) = inputs.single()?;
+        validate_numeric_field(field)?;
+        let input = input.as_materialized_series().cast(&DataType::Float64)?;
+        let values = input.filter(&input.is_finite()?)?;
+        let (Some(lower), Some(upper)) = (values.min::<f64>()?, values.max::<f64>()?) else {
+            return Err(TransformError::NumericalError(
+                "no finite values to place the knots at".into(),
+            ));
+        };
+        if lower == upper {
+            return Err(TransformError::NumericalError(
+                "the input is constant".into(),
+            ));
+        }
+
+        let quantiles = self.df - self.degree - usize::from(self.include_intercept);
+        let mut knots = vec![lower; self.degree + 1];
+        // R and Formulaic round the probabilities like this. Among tied values, the last digit can
+        // decide whether a knot equals them or lies just above
+        let step = 1.0 / (quantiles + 1) as f64;
+        for index in 1..=quantiles {
+            let probability = index as f64 * step;
+            let knot = values.quantile_reduce(probability, QuantileMethod::Linear)?;
+            knots.push(knot.as_any_value().try_extract::<f64>()?);
+        }
+        knots.resize(knots.len() + self.degree + 1, upper);
+        Ok(SplineState { knots })
+    }
+
+    fn transform(
+        &self,
+        state: &SplineState,
+        inputs: &PreparedInput,
+    ) -> Result<DataFrame, TransformError> {
+        let (_, input) = inputs.single()?;
+        let (lower, upper) = (state.knots[0], state.knots[state.knots.len() - 1]);
+        let height = input.len();
+        // Non-finite values become missing
+        let mut columns = vec![vec![None; height]; self.first() + self.df];
+        let mut values = vec![0.0; self.degree + 1];
+        for (row, x) in input.cast(&DataType::Float64)?.f64()?.iter().enumerate() {
+            let Some(x) = x.filter(|x| x.is_finite()) else {
+                continue;
+            };
+            if x < lower || x > upper {
+                return Err(TransformError::NumericalError(format!(
+                    "{x} is outside of the bounds {lower} and {upper}"
+                )));
+            }
+            columns
+                .iter_mut()
+                .for_each(|column| column[row] = Some(0.0));
+            let first = state.evaluate(x, &mut values);
+            for (column, &value) in columns[first..].iter_mut().zip(&values) {
+                column[row] = Some(value);
+            }
+        }
+        let columns = columns
+            .into_iter()
+            .skip(self.first())
+            .enumerate()
+            .map(|(position, values)| {
+                let values = values.into_iter().collect::<Float64Chunked>();
+                values.with_name(output_column_name(position)).into_column()
+            })
+            .collect::<Vec<Column>>();
+        Ok(DataFrame::new(height, columns)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ColumnSelection, ModelError};
+    use polars::prelude::{DataFrame, df};
+
+    /// The columns of `source` for `input`, after fitting it on `training`
+    fn columns(
+        source: &str,
+        training: &DataFrame,
+        input: &DataFrame,
+    ) -> Result<Vec<Vec<Option<f64>>>, ModelError> {
+        let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
+        let models = models
+            .fit(training, ColumnSelection::All)?
+            .transform(input)?;
+        let frame = models.iter().next().unwrap().design().unwrap();
+        let columns = frame.columns().iter();
+        Ok(columns
+            .map(|column| column.f64().unwrap().iter().collect())
+            .collect())
+    }
+
+    fn data(x: &[f64]) -> DataFrame {
+        df!("x" => x).unwrap()
+    }
+
+    /// Checks the row of `source` at `x`, after fitting it on `training`
+    fn assert_row(source: &str, training: &[f64], x: f64, expected: &[f64]) {
+        let columns = columns(source, &data(training), &data(&[x])).unwrap();
+        let actual = columns.iter().map(|column| column[0].unwrap());
+        let actual = actual.collect::<Vec<_>>();
+        assert_eq!(actual.len(), expected.len(), "{source}");
+        for (left, right) in actual.iter().zip(expected) {
+            assert!((left - right).abs() < 1e-9, "{source} at {x}: {actual:?}");
+        }
+    }
+
+    #[test]
+    fn basis_matches_r() {
+        // `splines::bs(x, df = 4, degree = 2)`, without and with `intercept = TRUE`
+        let training = [0.0, 1.0, 2.0, 4.0, 8.0];
+        for (x, expected) in [
+            (0.0, [0.0, 0.0, 0.0, 0.0]),
+            (1.0, [0.7125, 0.225, 0.0, 0.0]),
+            (4.0, [0.0, 0.5142857143, 0.4653061224, 0.0204081633]),
+            (8.0, [0.0, 0.0, 0.0, 1.0]),
+        ] {
+            assert_row("bs(x, 4, degree=2)", &training, x, &expected);
+        }
+        let source = "bs(x, 4, degree=2, include_intercept=true)";
+        assert_row(source, &training, 0.0, &[1.0, 0.0, 0.0, 0.0]);
+        assert_row(source, &training, 1.0, &[0.25, 0.6875, 0.0625, 0.0]);
+    }
+
+    #[test]
+    fn repeated_knots_select_the_right_column() {
+        // Two inner knots at the upper bound, then one; the values are those of R
+        let training = [0.0, 1.0, 1.0, 1.0, 1.0];
+        for source in ["bs(x, 3, degree=1)", "bs(x, 3, degree=2)"] {
+            assert_row(source, &training, 1.0, &[0.0, 1.0, 0.0]);
+        }
+        // The knot at 3/5 lies just above 3
+        let training = [0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0, 4.0, 5.0, 6.0, 7.0];
+        let expected = [0.0, 1.0, 0.0, 0.0, 0.0];
+        assert_row("bs(x, 5, degree=1)", &training, 3.0, &expected);
+    }
+
+    #[test]
+    fn new_data_reuses_the_fitted_knots() {
+        // The knots are 0, 2 and 4
+        let training = [0.0, 1.0, 2.0, 3.0, 4.0];
+        assert_row("bs(x, 2, degree=1)", &training, 3.0, &[0.5, 0.5]);
+        for outside in [-1.0, 5.0] {
+            let result = columns("bs(x)", &data(&training), &data(&[outside]));
+            assert!(result.is_err(), "{outside}");
+        }
+    }
+
+    #[test]
+    fn missing_and_nonfinite_values_are_missing_in_every_column() {
+        let input = df!("x" => [None, Some(f64::NAN), Some(f64::INFINITY)]).unwrap();
+        let columns = columns("bs(x, 3)", &data(&[0.0, 1.0]), &input).unwrap();
+        assert_eq!(columns, [[None; 3]; 3]);
+    }
+
+    #[test]
+    fn fit_rejects_inputs_without_a_range() {
+        for values in [&[2.0, 2.0][..], &[], &[f64::INFINITY]] {
+            let data = data(values);
+            assert!(columns("bs(x)", &data, &data).is_err(), "{values:?}");
+        }
+    }
+}

@@ -9,7 +9,7 @@ use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
 use crate::transform::{
     CategoricalDefinition, ExpressionTransform, ParameterValue, PolynomialDefinition,
-    StandardizeDefinition, Transform,
+    SplineDefinition, StandardizeDefinition, Transform,
 };
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use std::collections::{BTreeMap, BTreeSet};
@@ -878,6 +878,27 @@ fn build_call(
 
             Transform::Poly(Fit::Unfitted(definition))
         }
+        "bs" => {
+            // As in R, a literal after the input is `df`
+            if let [_, second] = arguments.as_slice()
+                && let Some(df) = second.literal().cloned()
+            {
+                let name = SplineDefinition::DF_PARAMETER.to_owned();
+                keywords.insert(name, ParameterValue::Scalar(df))?;
+                arguments.pop();
+            }
+            if arguments.len() != 1 {
+                let message = "expected one input and an optional `df`";
+                return Err(TransformCallError::invalid_parameter("bs", message));
+            }
+            let df = keywords.remove(SplineDefinition::DF_PARAMETER);
+            let degree = keywords.remove(SplineDefinition::DEGREE_PARAMETER);
+            let intercept = keywords.remove(SplineDefinition::INTERCEPT_PARAMETER);
+            let definition = SplineDefinition::from_parameters(df, degree, intercept)
+                .map_err(|error| TransformCallError::invalid_parameter("bs", error))?;
+
+            Transform::Bs(Fit::Unfitted(definition))
+        }
         // `i` is lowered where a term is parsed, so here it is nested in a transform
         "i" => {
             return Err(TransformCallError::invalid_parameter(
@@ -1374,6 +1395,38 @@ mod tests {
             "poly(x, 2, degree=2)",
             "poly(x, degree=[2])",
             "poly(x, raw=[true])",
+        ] {
+            assert!(parse(&format!("y ~ {source}")).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn bs_parameters_are_normalized() {
+        for (source, expected) in [
+            ("bs(x)", "degree=3, df=3, include_intercept=False"),
+            ("bs(x, 5)", "degree=3, df=5, include_intercept=False"),
+            (
+                "bs(x, include_intercept=true, degree=2)",
+                "degree=2, df=3, include_intercept=True",
+            ),
+        ] {
+            let source = format!("y ~ {source}");
+            assert_eq!(expand(&source), [format!("y ~ 1 + bs(x, {expected})")]);
+        }
+    }
+
+    #[test]
+    fn invalid_bs_parameters_are_rejected() {
+        for source in [
+            "bs(x, z)",
+            "bs(x, 5, 3)",
+            "bs(x, 5, df=5)",
+            "bs(x, 2)",
+            "bs(x, 3, include_intercept=true)",
+            "bs(x, 3.0)",
+            "bs(x, degree=0)",
+            "bs(x, include_intercept=1)",
+            "bs(x, unknown=1)",
         ] {
             assert!(parse(&format!("y ~ {source}")).is_err(), "{source}");
         }

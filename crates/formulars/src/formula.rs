@@ -1970,6 +1970,14 @@ mod tests {
                 ],
             ),
             ("C(b) - 1", &["C(b)[`False`]", "C(b)[`True`]"]),
+            (
+                "bs(x, 1, degree=1) + bs(x, 2, degree=1, include_intercept=true) - 1",
+                &[
+                    "bs(x, degree=1, df=1, include_intercept=False)[1]",
+                    "bs(x, degree=1, df=2, include_intercept=True)[0]",
+                    "bs(x, degree=1, df=2, include_intercept=True)[1]",
+                ],
+            ),
             ("C(x) - 1", &["C(x)[`1.0`]", "C(x)[`2.0`]"]),
         ] {
             assert_eq!(names(&fit(&format!("0 ~ {source}"), &data)), expected);

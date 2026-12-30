@@ -520,6 +520,7 @@ mod tests {
         fn restored_formulas_are_the_saved_ones() {
             for source in [
                 "y ~ poly(x, degree=2) + scale(x) + log(x)",
+                "y ~ bs(x, 4)",
                 "y ~ C(firm, ref='a')*x + firm:C(year)",
                 "y ~ x | firm:year + firm[x]",
                 "y ~ x + [x ~ scale(y) | firm] | year",
