@@ -455,7 +455,7 @@ impl Factor {
         }
     }
 
-    /// Encodes a bare variable with a non-numeric column in `data` as `C(variable)`.
+    /// Encodes a bare variable with a text column in `data` as `C(variable)`.
     fn lower(factor: &Arc<Self>, data: &DataFrame) -> Result<Arc<Self>, TransformError> {
         let FactorKind::Variable(variable) = &factor.kind else {
             return Ok(Arc::clone(factor));
@@ -463,7 +463,7 @@ impl Factor {
         let column = data.column(variable.definition().name())?;
         if !matches!(
             column.dtype(),
-            DataType::String | DataType::Categorical(..) | DataType::Enum(..) | DataType::Boolean
+            DataType::String | DataType::Categorical(..) | DataType::Enum(..)
         ) {
             return Ok(Arc::clone(factor));
         }
@@ -1310,8 +1310,12 @@ impl BuiltFactor {
     pub(crate) fn columns(&self, positions: &BTreeSet<usize>) -> Result<Vec<Column>, ModelError> {
         let values = self.output.values();
         let Some(codes) = self.output.codes() else {
-            let columns = positions.iter().map(|&position| values[position].clone());
-            return Ok(columns.collect());
+            // `C` and fixed effects read a Boolean's levels, so it only becomes 0/1 here
+            let columns = positions.iter().map(|&position| match &values[position] {
+                column if column.dtype().is_bool() => column.cast(&DataType::Float64),
+                column => Ok(column.clone()),
+            });
+            return call_result(&self.fitted.factor, columns.collect::<PolarsResult<_>>());
         };
         let mut built = self.built.lock().expect("building doesn't panic");
         let missing = positions
@@ -1631,17 +1635,19 @@ pub(crate) fn evaluate_terms(
 ) -> Result<BuiltFactors, ModelError> {
     let scheduled = schedule_factors(terms);
     if mode == Mode::Fit {
-        // Lowering encodes each bare variable of a term whose column is a string, categorical, enum
-        // or Boolean as `C`, so the remaining ones must be numeric. Transforming needs no check,
-        // since a fitted variable rejects any dtype other than the one it was fitted with
+        // Lowering encodes each bare variable of a term whose column is a string, categorical or
+        // enum as `C`, so the remaining ones must be numeric or Boolean. Transforming needs no
+        // check, since a fitted variable rejects any dtype other than the one it was fitted with
         for factor in terms.iter().flat_map(|term| term.factors()) {
             if let FactorKind::Variable(variable) = &factor.kind {
                 let name = variable.definition().name();
                 let column = data.column(name).map_err(TransformError::from)?;
-                validate_numeric_field(&Field::new(
-                    render_column_name(name).into(),
-                    column.dtype().clone(),
-                ))?;
+                if !column.dtype().is_bool() {
+                    validate_numeric_field(&Field::new(
+                        render_column_name(name).into(),
+                        column.dtype().clone(),
+                    ))?;
+                }
             }
         }
     }
@@ -2098,7 +2104,7 @@ mod tests {
     }
 
     #[test]
-    fn text_and_boolean_columns_are_categorical() {
+    fn text_columns_are_categorical() {
         let categories = Categories::random("test".into(), CategoricalPhysical::U32);
         let ordered = FrozenCategories::new(["a", "b"]).unwrap();
         let text = Column::new("g".into(), ["b", "a"]);
@@ -2107,7 +2113,6 @@ mod tests {
             text.cast(&DataType::from_categories(categories)).unwrap(),
             text.cast(&DataType::from_frozen_categories(ordered))
                 .unwrap(),
-            Column::new("g".into(), [true, false]),
         ] {
             let data = polars::df!("x" => [2.0, 3.0])
                 .unwrap()
@@ -2115,6 +2120,31 @@ mod tests {
                 .unwrap();
             let model = fit("0 ~ g:x + [x ~ g]", &data);
             assert_eq!(model.formula(), &formula("0 ~ C(g):x + [x ~ C(g)]"));
+        }
+    }
+
+    #[test]
+    fn boolean_columns_are_zero_or_one() {
+        let data = polars::df!(
+            "b" => [Some(true), Some(false), None],
+            "x" => [2.0, 3.0, 4.0],
+            "g" => ["a", "b", "b"],
+        )
+        .unwrap();
+        for (source, name, expected) in [
+            ("b ~ x", "b", [1.0, 0.0]),
+            ("0 ~ b", "b", [1.0, 0.0]),
+            ("0 ~ b + C(b) | b", "b", [1.0, 0.0]),
+            ("0 ~ b:x", "b:x", [2.0, 0.0]),
+            ("0 ~ i(g, b)", "C(g)[`a`]:b", [1.0, 0.0]),
+        ] {
+            let model = fit(source, &data);
+            let new = model.transform(&data).unwrap();
+            for design in [model.design().unwrap(), new.design().unwrap()] {
+                let values = design.column(name).unwrap().f64().unwrap().to_vec();
+                let expected = [Some(expected[0]), Some(expected[1]), None];
+                assert_eq!(values, expected, "{source}");
+            }
         }
     }
 
