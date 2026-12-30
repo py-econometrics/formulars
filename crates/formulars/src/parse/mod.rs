@@ -31,10 +31,10 @@ use winnow::{ModalResult, Parser};
 
 pub(crate) const FORMULA_SEPARATOR: char = '~';
 pub(crate) const PIPE_SEPARATOR: char = '|';
-/// Marks arithmetic, as in `I(x + z)`
+/// Marks column-level arithmetic, e.g. `I(x + z)`
 const ARITHMETIC_NAME: &str = "I";
-/// Fixest's syntax for categorical variables and their interactions, as in `i(f, x)`
-const FIXEST_NAME: &str = "i";
+/// Fixest's syntax for categorical variables and their interactions
+const FIXEST_INTERACTION: &str = "i";
 const SUM_PRECEDENCE: i64 = 10;
 const PRODUCT_PRECEDENCE: i64 = 20;
 const ANNOTATION_PRECEDENCE: i64 = 25;
@@ -43,7 +43,7 @@ const POWER_PRECEDENCE: i64 = 35;
 // `-x^2` is `-(x^2)` and `-a:b` is `-(a:b)`, but `-x*z` is `(-x)*z`
 const PREFIX_PRECEDENCE: i64 = 30;
 
-/// The source of a formula, and the functions that it can call besides the built-in ones
+/// Formula string and any user-defined functions
 pub(crate) type Input<'i> = Stateful<&'i str, UserFunctions>;
 
 #[derive(Debug)]
@@ -119,7 +119,7 @@ impl TransformCallError {
     }
 }
 
-pub(crate) fn is_identifier_character(c: char) -> bool {
+fn is_identifier_character(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
@@ -312,7 +312,7 @@ fn parse_column(cursor: &mut Input<'_>) -> ModalResult<Factor> {
 /// Parses fixest's `i` syntax: https://lrberge.github.io/fixest/reference/i.html
 fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
     preceded(
-        (FIXEST_NAME, '('),
+        (FIXEST_INTERACTION, '('),
         cut_err(parse_transform_arguments.try_map(lower_i_call)),
     )
     .parse_next(cursor)
@@ -798,12 +798,10 @@ fn parse_nested_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaA
 
 pub(crate) type ParseResult<'i, T> = Result<T, ParseError<Input<'i>, ContextError>>;
 
-/// Parses a single formula that calls only built-in transforms
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
     parse_many([source], &UserFunctions::default())
 }
 
-/// Parses formulas that can call `functions` besides the built-in transforms
 pub fn parse_many<'a>(
     input: impl IntoIterator<Item = &'a str>,
     functions: &UserFunctions,
@@ -902,12 +900,11 @@ fn build_call(
 
             Transform::Poly(Fit::Unfitted(definition))
         }
-        // Written as `| g` and `x:z` instead
         GroupedTransform::NAME | IntegerEncodingDefinition::NAME | InteractionDefinition::NAME => {
             return Err(TransformCallError::NotCallable(name.to_owned()));
         }
         // Not transforms, so they are parsed elsewhere, unless they are nested in a transform
-        ARITHMETIC_NAME | FIXEST_NAME => {
+        ARITHMETIC_NAME | FIXEST_INTERACTION => {
             return Err(TransformCallError::NotCallable(name.to_owned()));
         }
         _ if StepwiseOperator::from_name(name).is_some() => {
@@ -920,7 +917,6 @@ fn build_call(
     Ok(Factor::from_call(transform, arguments))
 }
 
-/// Builds a call of the user-defined `function`
 fn build_user_call(
     name: &str,
     function: &UserFunction,
@@ -982,7 +978,8 @@ fn lower_i_call(arguments: Vec<TransformCallArgument>) -> Result<Term, Transform
             None => first.insert(name, value),
         };
     }
-    let invalid = |message: String| TransformCallError::invalid_parameter(FIXEST_NAME, message);
+    let invalid =
+        |message: String| TransformCallError::invalid_parameter(FIXEST_INTERACTION, message);
 
     match positional.as_slice() {
         [factor] => {
