@@ -247,6 +247,17 @@ impl Transform {
         PreparedInput::new(&inputs, self.definition().deduplicate_inputs())
     }
 
+    pub(crate) fn is_stateless(&self) -> bool {
+        match self {
+            Self::Expression(_) | Self::G(_) | Self::User(_) => true,
+            Self::C(_)
+            | Self::Poly(_)
+            | Self::Standardize(_)
+            | Self::F(_)
+            | Self::Interaction(_) => false,
+        }
+    }
+
     /// Whether the transform uses its arguments' values only as labels
     pub(crate) fn reads_arguments_as_labels(&self) -> bool {
         match self {

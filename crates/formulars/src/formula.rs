@@ -334,8 +334,7 @@ impl Factor {
                 transform,
                 arguments,
             } => {
-                matches!(transform, Transform::Expression(_) | Transform::User(_))
-                    && arguments.iter().all(|argument| argument.is_stateless())
+                transform.is_stateless() && arguments.iter().all(|argument| argument.is_stateless())
             }
         }
     }
