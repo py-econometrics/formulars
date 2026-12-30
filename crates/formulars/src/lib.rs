@@ -2,6 +2,7 @@ mod fit;
 mod formula;
 mod model;
 mod parse;
+mod render;
 mod selection;
 mod transform;
 

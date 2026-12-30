@@ -1,5 +1,6 @@
 use super::input::{PreparedInput, output_column_name, validate_numeric_field};
-use super::{ArgumentCount, ParameterValue, TransformDefinition, render_call};
+use super::{ArgumentCount, ParameterValue, TransformDefinition};
+use crate::render::render_call;
 use crate::{ComponentKey, TransformError};
 use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, Scalar};
 use std::collections::BTreeMap;
@@ -34,7 +35,7 @@ impl TransformDefinition for GroupedTransform {
 
     fn render(&self, arguments: &[&str]) -> PlSmallStr {
         if self.intercept {
-            let intercept = format!("{}=true", Self::INTERCEPT_PARAMETER);
+            let intercept = format!("{}=True", Self::INTERCEPT_PARAMETER);
             render_call(
                 self.name(),
                 arguments.iter().copied().chain([intercept.as_str()]),

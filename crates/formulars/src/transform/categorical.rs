@@ -2,8 +2,8 @@ use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey};
+use crate::render::{render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
-use crate::transform::render::{render_literal, render_scalar};
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
 use polars::prelude::{

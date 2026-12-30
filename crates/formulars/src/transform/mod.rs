@@ -6,7 +6,6 @@ mod input;
 mod integer;
 mod interaction;
 mod polynomial;
-mod render;
 mod standardize;
 pub mod state;
 
@@ -27,19 +26,14 @@ use std::collections::BTreeMap;
 
 use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey};
+use crate::render::{render_call, render_parameter_value};
 pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
-use crate::transform::render::render_parameter_value;
 use crate::transform::state::ExportState;
 use polars::error::PolarsError;
 use polars::prelude::{Column, DataFrame, IntoColumn, PlSmallStr, Scalar};
 use polars_arrow::bitmap::Bitmap;
 use rmp_serde::{decode, encode};
-
-fn render_call<'a>(name: &str, arguments: impl IntoIterator<Item = &'a str>) -> PlSmallStr {
-    let arguments = arguments.into_iter().collect::<Vec<_>>().join(", ");
-    format!("{name}({arguments})").into()
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParameterValue {
@@ -147,10 +141,10 @@ pub(crate) trait TransformDefinition {
     }
 
     fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
-        let call = self.render(arguments);
+        let rendered = self.render(arguments);
         match key {
-            ComponentKey::None => call,
-            key => format!("{call}[{}]", self.render_key(key)).into(),
+            ComponentKey::None => rendered,
+            key => format!("{rendered}[{}]", self.render_key(key)).into(),
         }
     }
 

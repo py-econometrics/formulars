@@ -1325,7 +1325,7 @@ mod tests {
             "pow(z, x)",
             "center(x)",
             "scale(x)",
-            "poly(x, degree=2, raw=true)",
+            "poly(x, degree=2, raw=True)",
             "C(log(x))",
             // Merging the calls would hide that one argument is missing
             "add(add(x), z)",
@@ -1360,9 +1360,9 @@ mod tests {
     #[test]
     fn poly_accepts_its_degree_by_position() {
         for (source, expected) in [
-            ("poly(x)", "poly(x, degree=1, raw=false)"),
-            ("poly(x, 2)", "poly(x, degree=2, raw=false)"),
-            ("poly(x, 2, raw=true)", "poly(x, degree=2, raw=true)"),
+            ("poly(x)", "poly(x, degree=1, raw=False)"),
+            ("poly(x, 2)", "poly(x, degree=2, raw=False)"),
+            ("poly(x, 2, raw=true)", "poly(x, degree=2, raw=True)"),
         ] {
             let source = format!("y ~ {source}");
             assert_eq!(expand(&source), [format!("y ~ 1 + {expected}")]);

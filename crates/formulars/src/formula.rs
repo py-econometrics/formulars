@@ -1,8 +1,7 @@
 use crate::fit::{Definition, Fit, Mode};
 use crate::model::{BuiltFormulas, FittedFormula, ModelError};
-use crate::parse::{
-    FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult, is_identifier_character, parse_scalar,
-};
+use crate::parse::{FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult};
+use crate::render::{render_column_name, render_literal};
 use crate::selection::ColumnSelection;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
@@ -11,8 +10,8 @@ use crate::transform::{
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
-    AnyValue, BooleanChunked, Column, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy,
-    PlSmallStr, PolarsResult, Scalar,
+    BooleanChunked, Column, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy, PlSmallStr,
+    PolarsResult, Scalar,
 };
 use polars_arrow::bitmap::Bitmap;
 use polars_arrow::compute::utils::combine_validities_and;
@@ -36,18 +35,6 @@ fn collect_unique<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
         push_unique(&mut unique, item);
     }
     unique
-}
-
-pub(crate) fn render_column_name(name: &str) -> String {
-    let can_be_bare = !name.is_empty()
-        && name.chars().all(is_identifier_character)
-        && parse_scalar.parse(name).is_err();
-
-    if can_be_bare {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -483,11 +470,7 @@ impl Factor {
     fn render_with_key(&self, key: &ComponentKey) -> String {
         match &self.kind {
             FactorKind::Variable(variable) => render_column_name(&variable.definition().name),
-            FactorKind::Literal(value) => match value.as_any_value() {
-                AnyValue::Int64(value) => format!("{value:?}"),
-                AnyValue::Float64(value) => format!("{value:?}"),
-                _ => unreachable!("formula arguments contain only numeric literals"),
-            },
+            FactorKind::Literal(value) => render_literal(value),
             FactorKind::Call {
                 transform,
                 arguments,
