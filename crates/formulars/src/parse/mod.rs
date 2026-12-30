@@ -31,6 +31,10 @@ use winnow::{ModalResult, Parser};
 
 pub(crate) const FORMULA_SEPARATOR: char = '~';
 pub(crate) const PIPE_SEPARATOR: char = '|';
+/// Marks arithmetic, as in `I(x + z)`
+const ARITHMETIC_NAME: &str = "I";
+/// Fixest's syntax for categorical variables and their interactions, as in `i(f, x)`
+const FIXEST_NAME: &str = "i";
 const SUM_PRECEDENCE: i64 = 10;
 const PRODUCT_PRECEDENCE: i64 = 20;
 const ANNOTATION_PRECEDENCE: i64 = 25;
@@ -94,7 +98,7 @@ impl std::fmt::Display for TransformCallError {
                 )
             }
             Self::UnknownTransform(name) => write!(f, "unknown transform `{name}`"),
-            Self::NotCallable(name) => write!(f, "`{name}` can't be called in a formula"),
+            Self::NotCallable(name) => write!(f, "`{name}` can't be called here"),
             Self::UnexpectedKeywords {
                 transform,
                 keywords,
@@ -124,6 +128,10 @@ impl TransformCallError {
 
 pub(crate) fn is_identifier_character(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+pub(crate) fn is_identifier(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(is_identifier_character)
 }
 
 fn is_argument_boundary(c: char) -> bool {
@@ -295,7 +303,7 @@ fn parse_factor(cursor: &mut Input<'_>) -> ModalResult<Factor> {
 
 /// Parses arithmetic expressions, e.g. `I(x + z)` or `{x*z}`
 fn parse_marked_arithmetic(cursor: &mut Input<'_>) -> ModalResult<Factor> {
-    let close = alt(("I(".value(')'), '{'.value('}'))).parse_next(cursor)?;
+    let close = alt(((ARITHMETIC_NAME, '(').value(')'), '{'.value('}'))).parse_next(cursor)?;
     cut_err(terminated(parse_arithmetic, close)).parse_next(cursor)
 }
 
@@ -311,7 +319,7 @@ fn parse_column(cursor: &mut Input<'_>) -> ModalResult<Factor> {
 /// Parses fixest's `i` syntax: https://lrberge.github.io/fixest/reference/i.html
 fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
     preceded(
-        ('i', '('),
+        (FIXEST_NAME, '('),
         cut_err(parse_transform_arguments.try_map(lower_i_call)),
     )
     .parse_next(cursor)
@@ -544,13 +552,7 @@ fn parse_stepwise_arguments<L: ParseLayer>(
 
 fn parse_stepwise<L: ParseLayer>(cursor: &mut Input<'_>) -> ModalResult<ast::ExpressionAst<L>> {
     let operator = terminated(
-        alt((
-            "sw0".value(StepwiseOperator::Sw0),
-            "sw".value(StepwiseOperator::Sw),
-            "csw0".value(StepwiseOperator::Csw0),
-            "csw".value(StepwiseOperator::Csw),
-            "mvsw".value(StepwiseOperator::Mvsw),
-        )),
+        take_while(1.., is_identifier_character).verify_map(StepwiseOperator::from_name),
         '(',
     )
     .parse_next(cursor)?;
@@ -905,15 +907,15 @@ fn build_call(
 
             Transform::Poly(Fit::Unfitted(definition))
         }
-        // `i` is lowered where a term is parsed, so here it is nested in a transform
-        "i" => {
-            return Err(TransformCallError::invalid_parameter(
-                "i",
-                "`i` can only be used as a term",
-            ));
-        }
         // Written as `| g` and `x:z` instead
         GroupedTransform::NAME | IntegerEncodingDefinition::NAME | InteractionDefinition::NAME => {
+            return Err(TransformCallError::NotCallable(name.to_owned()));
+        }
+        // Not transforms, so they are parsed elsewhere, unless they are nested in a transform
+        ARITHMETIC_NAME | FIXEST_NAME => {
+            return Err(TransformCallError::NotCallable(name.to_owned()));
+        }
+        _ if StepwiseOperator::from_name(name).is_some() => {
             return Err(TransformCallError::NotCallable(name.to_owned()));
         }
         _ => return Err(TransformCallError::UnknownTransform(name.to_owned())),
@@ -940,16 +942,10 @@ fn build_user_call(
     Factor::from_call(Transform::User(Fit::Unfitted(definition)), arguments)
 }
 
-/// Whether a user-defined function can be called `name`: `name(x)` must be a valid call, but of an
-/// unknown transform
+/// Whether a user-defined function can be called `name`
 pub(crate) fn can_be_defined(name: &str) -> bool {
-    let source = format!("{name}(x)");
-    let error = parse(&source).err();
-    let cause = error.as_ref().and_then(|error| error.inner().cause());
-    matches!(
-        cause.and_then(|cause| cause.downcast_ref()),
-        Some(TransformCallError::UnknownTransform(unknown)) if unknown == name
-    )
+    let call = build_call(name, Vec::new(), Keywords::default());
+    is_identifier(name) && matches!(call, Err(TransformCallError::UnknownTransform(_)))
 }
 
 fn split_arguments(
@@ -991,7 +987,7 @@ fn lower_i_call(arguments: Vec<TransformCallArgument>) -> Result<Term, Transform
             None => first.insert(name, value),
         };
     }
-    let invalid = |message: String| TransformCallError::invalid_parameter("i", message);
+    let invalid = |message: String| TransformCallError::invalid_parameter(FIXEST_NAME, message);
 
     match positional.as_slice() {
         [factor] => {
