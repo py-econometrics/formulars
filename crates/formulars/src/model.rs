@@ -468,7 +468,8 @@ mod tests {
     use polars::prelude::{BooleanChunked, DataFrame, PlSmallStr, df};
 
     fn fit_many(sources: &[&str], data: &DataFrame) -> BuiltFormulas {
-        let formulas = crate::parse_many(sources.iter().copied()).unwrap();
+        let formulas =
+            crate::parse_many(sources.iter().copied(), &crate::UserFunctions::default()).unwrap();
         formulas.fit(data, ColumnSelection::FullRank).unwrap()
     }
 

@@ -805,16 +805,13 @@ fn parse_nested_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaA
 
 pub(crate) type ParseResult<'i, T> = Result<T, ParseError<Input<'i>, ContextError>>;
 
+/// Parses a single formula that calls only built-in transforms
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
-    parse_many(std::iter::once(source))
-}
-
-pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'a, Formulas> {
-    parse_with(input, &UserFunctions::default())
+    parse_many([source], &UserFunctions::default())
 }
 
 /// Parses formulas that can call `functions` besides the built-in transforms
-pub fn parse_with<'a>(
+pub fn parse_many<'a>(
     input: impl IntoIterator<Item = &'a str>,
     functions: &UserFunctions,
 ) -> ParseResult<'a, Formulas> {
@@ -1243,7 +1240,8 @@ mod tests {
 
     #[test]
     fn errors_name_the_formula_that_failed() {
-        let error = parse_many(["y ~ x", "y ~ x +", "y ~ z"]).unwrap_err();
+        let error =
+            parse_many(["y ~ x", "y ~ x +", "y ~ z"], &UserFunctions::default()).unwrap_err();
         assert_eq!(error.input().input, "y ~ x +");
     }
 
@@ -1630,7 +1628,12 @@ mod tests {
         ] {
             assert_eq!(expand(source).len(), 1, "{source}");
         }
-        assert_eq!(parse_many(["y ~ sw(x, z)", "y ~ x"]).unwrap().len(), 2);
+        assert_eq!(
+            parse_many(["y ~ sw(x, z)", "y ~ x"], &UserFunctions::default())
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -1785,7 +1788,7 @@ mod tests {
                 &["y ~ 1", "y ~ [a ~ z]", "y ~ [a ~ z] + [b ~ w]"],
             ),
         ] {
-            let expected = parse_many(expected.iter().copied()).unwrap();
+            let expected = parse_many(expected.iter().copied(), &UserFunctions::default()).unwrap();
             assert_eq!(parse(source).unwrap(), expected, "{source}");
         }
     }
@@ -1814,15 +1817,15 @@ mod tests {
     #[test]
     fn only_known_functions_can_be_called() {
         let functions = functions("f").unwrap();
-        assert!(parse_with(["y ~ f(x)"], &functions).is_ok());
-        let error = parse_with(["y ~ g(x)"], &functions).unwrap_err();
+        assert!(parse_many(["y ~ f(x)"], &functions).is_ok());
+        let error = parse_many(["y ~ g(x)"], &functions).unwrap_err();
         assert!(error.to_string().contains("unknown transform `g`"));
     }
 
     #[test]
     fn functions_are_only_equal_to_themselves() {
         let [first, second] = [functions("f"), functions("f")]
-            .map(|functions| parse_with(["y ~ f(x)"], &functions.unwrap()).unwrap());
+            .map(|functions| parse_many(["y ~ f(x)"], &functions.unwrap()).unwrap());
         assert_ne!(first, second);
     }
 
@@ -1851,10 +1854,10 @@ mod tests {
             "f(x, a=[1, 2], b=['a', 'b'])",
             "f(x, k={\"it's\": ['a', 'b'], 'c': 1})",
         ] {
-            let formulas = parse_with([format!("y ~ 1 + {call}").as_str()], &functions).unwrap();
+            let formulas = parse_many([format!("y ~ 1 + {call}").as_str()], &functions).unwrap();
             let displayed = formulas.iter().next().unwrap().to_string();
             assert_eq!(displayed, format!("y ~ 1 + {call}"));
-            let parsed = parse_with([displayed.as_str()], &functions).unwrap();
+            let parsed = parse_many([displayed.as_str()], &functions).unwrap();
             assert_eq!(parsed, formulas);
         }
     }

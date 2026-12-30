@@ -249,7 +249,7 @@ pub(crate) mod tests {
     ) -> Result<BuiltFormulas, ModelError> {
         let functions = UserFunctions::new([("f".to_owned(), function)]).unwrap();
         let source = format!("0 ~ {source} - 1");
-        let formulas = crate::parse_with([source.as_str()], &functions).unwrap();
+        let formulas = crate::parse_many([source.as_str()], &functions).unwrap();
         formulas.fit(data, ColumnSelection::All)
     }
 

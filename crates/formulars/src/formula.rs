@@ -2239,7 +2239,7 @@ mod tests {
             ["y ~ x + C(g):x", "y ~ C(g):x"],
             ["y ~ C(g)", "y ~ C(g) - 1"],
         ] {
-            let together = crate::parse_many(sources).unwrap();
+            let together = crate::parse_many(sources, &UserFunctions::default()).unwrap();
             let together = together.fit(&data, ColumnSelection::FullRank).unwrap();
             for (model, source) in together.iter().zip(sources) {
                 let alone = crate::parse(source).unwrap();
