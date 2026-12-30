@@ -1,7 +1,7 @@
 """Type declarations for the native extension."""
 
 from collections.abc import Iterator, Mapping, Sequence
-from typing import ClassVar, Self, TypeAlias
+from typing import Any, ClassVar, Self, TypeAlias
 
 import polars
 
@@ -144,7 +144,8 @@ class TransformCall:
     def state(self) -> TransformState | None: ...
 
 class TransformState:
-    def __getitem__(self, name: str) -> ScalarValue | polars.DataFrame | None: ...
+    # `Any`, because the type depends on the name
+    def __getitem__(self, name: str) -> Any: ...
     def __iter__(self) -> Iterator[str]: ...
     def __len__(self) -> int: ...
 

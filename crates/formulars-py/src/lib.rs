@@ -34,8 +34,13 @@ impl FromPyObject<'_, '_> for PythonTransform {
     type Error = PyErr;
 
     fn extract(transform: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        if transform.hasattr("fit")? || transform.hasattr("transform")? {
+            let helpers = transform.py().import("formulars._transforms")?;
+            let transform = helpers.call_method1("validate", (transform,))?;
+            return Ok(Self(transform.unbind()));
+        }
         if !transform.is_callable() {
-            return type_error("a function", &transform);
+            return type_error("a function or a stateful transform", &transform);
         }
         Ok(Self(transform.to_owned().unbind()))
     }
@@ -50,6 +55,38 @@ impl formulars::StatelessTransform for PythonTransform {
             let (arguments, keywords) = python_arguments(py, call)?;
             let output = self.0.bind(py).call(arguments, Some(&keywords))?;
             Ok(python_output(output)?)
+        })
+    }
+}
+
+impl formulars::StatefulTransform for PythonTransform {
+    fn fit(
+        &self,
+        call: &formulars::UserCall,
+    ) -> Result<formulars::TransformState, formulars::UserError> {
+        Python::attach(|py| {
+            let (arguments, keywords) = python_arguments(py, call)?;
+            let helpers = py.import("formulars._transforms")?;
+            let state = helpers.call_method1("fit", (&self.0, arguments, keywords))?;
+            Ok(python_state(state)?)
+        })
+    }
+
+    fn transform(
+        &self,
+        state: &formulars::TransformState,
+        call: &formulars::UserCall,
+    ) -> Result<formulars::Components<Column>, formulars::UserError> {
+        let state = TransformState {
+            inner: state.clone(),
+        };
+        Python::attach(|py| {
+            let (arguments, keywords) = python_arguments(py, call)?;
+            let helpers = py.import("formulars._transforms")?;
+            let arguments = (&self.0, state, arguments, keywords);
+            Ok(python_output(
+                helpers.call_method1("transform", arguments)?,
+            )?)
         })
     }
 }
@@ -83,14 +120,38 @@ fn python_output(output: Bound<'_, PyAny>) -> PyResult<formulars::Components<Col
     type_error("a Series or DataFrame", &output)
 }
 
+fn python_state(state: Bound<'_, PyAny>) -> PyResult<formulars::TransformState> {
+    let fields = state.extract::<BTreeMap<String, Bound<'_, PyAny>>>()?;
+    let fields = fields.into_iter().map(|(name, value)| {
+        if let Ok(PyDataFrame(frame)) = value.extract() {
+            return Ok((name, formulars::StateValue::DataFrame(frame)));
+        }
+        let PySeries(series) = value.extract()?;
+        Ok((name, formulars::StateValue::Scalar(series.first())))
+    });
+    Ok(formulars::TransformState::new(
+        fields.collect::<PyResult<Vec<_>>>()?,
+    ))
+}
+
 type PythonTransforms = BTreeMap<String, PythonTransform>;
 
-fn user_transforms(transforms: PythonTransforms) -> PyResult<formulars::UserTransforms> {
+fn user_transforms(
+    py: Python<'_>,
+    transforms: PythonTransforms,
+) -> PyResult<formulars::UserTransforms> {
     let transforms = transforms.into_iter().map(|(name, transform)| {
-        let transform = formulars::UserTransform::Stateless(Arc::new(transform));
-        (name, transform)
+        // Objects with only one of `fit` and `transform` were already rejected
+        let stateful = transform.0.bind(py).hasattr("fit")?;
+        let transform = Arc::new(transform);
+        let transform = if stateful {
+            formulars::UserTransform::Stateful(transform)
+        } else {
+            formulars::UserTransform::Stateless(transform)
+        };
+        Ok((name, transform))
     });
-    formulars::UserTransforms::new(transforms).map_err(value_error)
+    formulars::UserTransforms::new(transforms.collect::<PyResult<Vec<_>>>()?).map_err(value_error)
 }
 
 fn python_transforms<'a>(
@@ -139,8 +200,8 @@ impl Formula {
 impl Formula {
     #[new]
     #[pyo3(signature = (formula, transforms = None))]
-    fn new(formula: &str, transforms: Option<PythonTransforms>) -> PyResult<Self> {
-        let transforms = user_transforms(transforms.unwrap_or_default())?;
+    fn new(py: Python<'_>, formula: &str, transforms: Option<PythonTransforms>) -> PyResult<Self> {
+        let transforms = user_transforms(py, transforms.unwrap_or_default())?;
         formulars::parse_one(formula, &transforms)
             .map(|inner| Self { inner })
             .map_err(syntax_error)
@@ -203,8 +264,12 @@ struct Formulas {
 impl Formulas {
     #[new]
     #[pyo3(signature = (formulas, transforms = None))]
-    fn new(formulas: Vec<String>, transforms: Option<PythonTransforms>) -> PyResult<Self> {
-        let transforms = user_transforms(transforms.unwrap_or_default())?;
+    fn new(
+        py: Python<'_>,
+        formulas: Vec<String>,
+        transforms: Option<PythonTransforms>,
+    ) -> PyResult<Self> {
+        let transforms = user_transforms(py, transforms.unwrap_or_default())?;
         formulars::parse_many(formulas.iter().map(String::as_str), &transforms)
             .map(|inner| Self { inner })
             .map_err(syntax_error)
@@ -270,8 +335,8 @@ struct FittedFormulas {
 #[pymethods]
 impl FittedFormulas {
     #[new]
-    fn new(saved: &[u8], transforms: PythonTransforms) -> PyResult<Self> {
-        formulars::FittedFormulas::restore_with(saved, &user_transforms(transforms)?)
+    fn new(py: Python<'_>, saved: &[u8], transforms: PythonTransforms) -> PyResult<Self> {
+        formulars::FittedFormulas::restore_with(saved, &user_transforms(py, transforms)?)
             .map(|inner| Self { inner })
             .map_err(value_error)
     }

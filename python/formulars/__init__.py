@@ -21,6 +21,7 @@ from ._formulars import (
     TransformCall,
     TransformState,
 )
+from ._transforms import StatefulTransform
 
 __all__ = [
     "BuiltFixedEffect",
@@ -36,6 +37,7 @@ __all__ = [
     "FormulaColumn",
     "Formulas",
     "Role",
+    "StatefulTransform",
     "Term",
     "TransformCall",
     "TransformState",
@@ -43,7 +45,9 @@ __all__ = [
     "parse",
 ]
 
-UserTransform: TypeAlias = Callable[..., polars.Series | polars.DataFrame]
+UserTransform: TypeAlias = (
+    Callable[..., polars.Series | polars.DataFrame] | StatefulTransform
+)
 
 
 def parse(
