@@ -76,10 +76,6 @@ impl PartialEq for ExpressionTransform {
 }
 
 impl TransformDefinition for ExpressionTransform {
-    fn expands(&self) -> bool {
-        false
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         self.build.argument_count()
     }

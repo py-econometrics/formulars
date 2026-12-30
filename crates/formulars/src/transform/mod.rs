@@ -28,7 +28,7 @@ pub(crate) use user::UserDefinition;
 use user::{UserError, UserState};
 
 use crate::fit::{Fit, Mode};
-use crate::formula::{Component, ComponentKey};
+use crate::formula::{Component, ComponentKey, Components};
 use crate::render::{render_call, render_parameter_value};
 pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
@@ -144,20 +144,17 @@ pub(crate) trait TransformDefinition {
         render_call(self.name(), arguments.iter().copied().chain(keywords))
     }
 
-    fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
+    fn column_name(&self, arguments: &[&str], key: Option<&ComponentKey>) -> PlSmallStr {
         let rendered = self.render(arguments);
         match key {
-            ComponentKey::None => rendered,
-            key => format!("{rendered}[{}]", self.render_key(key)).into(),
+            None => rendered,
+            Some(key) => format!("{rendered}[{}]", self.render_key(key)).into(),
         }
     }
 
     fn render_key(&self, key: &ComponentKey) -> String {
         match key {
-            ComponentKey::None => {
-                unreachable!("only the keys of expanding transforms are rendered")
-            }
-            ComponentKey::Scalar(value) => value.as_any_value().str_value().into_owned(),
+            ComponentKey::Scalar(label) => self.render_label(label),
             ComponentKey::Tuple(parts) => parts
                 .iter()
                 .map(|part| self.render_key(part))
@@ -166,7 +163,9 @@ pub(crate) trait TransformDefinition {
         }
     }
 
-    fn expands(&self) -> bool;
+    fn render_label(&self, label: &Scalar) -> String {
+        label.as_any_value().str_value().into_owned()
+    }
 
     fn argument_count(&self) -> ArgumentCount;
 
@@ -207,10 +206,6 @@ impl Transform {
         self.definition().name()
     }
 
-    pub(crate) fn expands(&self) -> bool {
-        self.definition().expands()
-    }
-
     pub(crate) fn argument_count(&self) -> ArgumentCount {
         self.definition().argument_count()
     }
@@ -227,7 +222,7 @@ impl Transform {
         self.definition().parameters()
     }
 
-    pub(crate) fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
+    pub(crate) fn column_name(&self, arguments: &[&str], key: Option<&ComponentKey>) -> PlSmallStr {
         self.definition().column_name(arguments, key)
     }
 
@@ -236,14 +231,6 @@ impl Transform {
             .iter()
             .flat_map(|argument| argument.values().iter().cloned())
             .collect::<Vec<_>>();
-        // A user-defined transform can return any number of columns, so this is unknown until now
-        let expected = ArgumentCount::Exactly(arguments.len());
-        if !expected.accepts(inputs.len()) {
-            return Err(TransformError::InputCountMismatch {
-                expected,
-                actual: inputs.len(),
-            });
-        }
         PreparedInput::new(&inputs, self.definition().deduplicate_inputs())
     }
 
@@ -352,8 +339,8 @@ impl Transform {
     }
 
     /// The output columns of a fitted transform, including omitted ones
-    pub(crate) fn components(&self) -> Result<Vec<Component>, TransformError> {
-        let keys = match self {
+    pub(crate) fn components(&self) -> Result<Components<Component>, TransformError> {
+        let components = match self {
             Self::C(categorical) => return Ok(categorical.fitted_state()?.components()),
             Self::Poly(polynomial) => {
                 polynomial.fitted_state()?;
@@ -361,20 +348,20 @@ impl Transform {
             }
             Self::Standardize(standardize) => {
                 standardize.fitted_state()?;
-                vec![ComponentKey::None]
+                Components::Single(())
             }
             Self::F(integer) => {
                 integer.fitted_state()?;
-                vec![ComponentKey::None]
+                Components::Single(())
             }
             Self::User(user) => user.fitted_state()?.components(),
-            Self::Expression(_) => vec![ComponentKey::None],
+            Self::Expression(_) => Components::Single(()),
             Self::G(grouped) => grouped.components(),
             Self::Interaction(_) => unreachable!(
                 "the contributions of an interaction's columns are its arguments' contributions"
             ),
         };
-        Ok(keys.into_iter().map(Component::from).collect())
+        Ok(components.map(|()| Component::default()))
     }
 
     pub(crate) fn state(&self) -> Option<TransformState> {

@@ -1,7 +1,7 @@
 use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
-use crate::formula::{Component, ComponentKey};
+use crate::formula::{Component, ComponentKey, Components};
 use crate::render::{render_label, render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
 use polars::chunked_array::cast::CastOptions;
@@ -316,10 +316,6 @@ impl CategoricalDefinition {
 }
 
 impl TransformDefinition for CategoricalDefinition {
-    fn expands(&self) -> bool {
-        true
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(1)
     }
@@ -345,8 +341,8 @@ impl TransformDefinition for CategoricalDefinition {
             .collect()
     }
 
-    fn render_key(&self, key: &ComponentKey) -> String {
-        render_label(key)
+    fn render_label(&self, label: &Scalar) -> String {
+        render_label(label)
     }
 }
 
@@ -577,15 +573,17 @@ impl CategoricalState {
         self.reference
     }
 
-    pub(super) fn components(&self) -> Vec<Component> {
-        let component = |(key, column): &(Scalar, EncodedColumn), kept| Component {
-            key: ComponentKey::Scalar(key.clone()),
-            levels: column.levels().to_vec(),
-            kept,
+    pub(super) fn components(&self) -> Components<Component> {
+        let component = |(key, column): &(Scalar, EncodedColumn), kept| {
+            let levels = column.levels().to_vec();
+            (
+                ComponentKey::Scalar(key.clone()),
+                Component { levels, kept },
+            )
         };
         let kept = self.kept.iter().map(|column| component(column, true));
         let omitted = self.omitted.iter().map(|column| component(column, false));
-        kept.chain(omitted).collect()
+        Components::Expanded(kept.chain(omitted).collect())
     }
 }
 

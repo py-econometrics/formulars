@@ -2,10 +2,10 @@
 
 use super::input::{PreparedInput, validate_numeric_field};
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
-use crate::ComponentKey;
 use crate::fit::Definition;
 use crate::parse::can_be_defined;
 use crate::render::render_label;
+use crate::{ComponentKey, Components};
 use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, PolarsResult, Scalar};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -138,13 +138,8 @@ impl TransformDefinition for UserDefinition {
         &self.name
     }
 
-    fn render_key(&self, key: &ComponentKey) -> String {
-        render_label(key)
-    }
-
-    /// Unknown before fitting
-    fn expands(&self) -> bool {
-        false
+    fn render_label(&self, label: &Scalar) -> String {
+        render_label(label)
     }
 
     fn argument_count(&self) -> ArgumentCount {
@@ -166,13 +161,11 @@ pub(crate) struct UserState {
 }
 
 impl UserState {
-    pub(crate) fn components(&self) -> Vec<ComponentKey> {
+    pub(crate) fn components(&self) -> Components<()> {
+        let key = |name: &PlSmallStr| ComponentKey::Scalar(Scalar::from(name.clone()));
         match &self.names {
-            Some(names) => names
-                .iter()
-                .map(|name| ComponentKey::Scalar(Scalar::from(name.clone())))
-                .collect(),
-            None => vec![ComponentKey::None],
+            Some(names) => Components::Expanded(names.iter().map(|name| (key(name), ())).collect()),
+            None => Components::Single(()),
         }
     }
 }
@@ -338,7 +331,7 @@ pub(crate) mod tests {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         for source in ["add(f(x), x)", "f(f(x), 2)"] {
             let error = columns(source, with_double, &data, &data).unwrap_err();
-            let expected = "number of input columns: expected exactly 2, received 3";
+            let expected = "an expanding transform cannot be used as a transform argument";
             assert!(error.to_string().ends_with(expected), "{error}");
         }
     }

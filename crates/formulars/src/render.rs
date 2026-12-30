@@ -1,4 +1,3 @@
-use crate::formula::ComponentKey;
 use crate::parse::{Input, is_identifier, parse_scalar};
 use crate::transform::ParameterValue;
 use crate::transform::user::UserTransforms;
@@ -23,10 +22,7 @@ pub(crate) fn render_column_name(name: &str) -> String {
 }
 
 /// Renders the label of an output column. In backticks, since it can contain any character
-pub(crate) fn render_label(key: &ComponentKey) -> String {
-    let ComponentKey::Scalar(label) = key else {
-        unreachable!("labels are scalars");
-    };
+pub(crate) fn render_label(label: &Scalar) -> String {
     in_backticks(&render_scalar(label))
 }
 
