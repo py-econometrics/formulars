@@ -1,6 +1,6 @@
 //! Transforms that the caller supplies, for example from Python
 
-use super::input::{PreparedInput, validate_numeric_field};
+use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::Components;
 use crate::fit::Definition;
@@ -101,7 +101,7 @@ impl UserDefinition {
         })
     }
 
-    /// Separates the output columns, which must be numeric, from their keys
+    /// Separates the output columns from their keys
     fn output(
         &self,
         output: Result<Components<Column>, UserError>,
@@ -109,15 +109,10 @@ impl UserDefinition {
     ) -> Result<(UserState, DataFrame), TransformError> {
         let output = output.map_err(TransformError::User)?;
         let columns = output.clone().into_vec().into_iter().map(|(key, column)| {
-            let column = match column.dtype() {
-                DataType::Boolean => column.cast(&DataType::Float64)?,
-                _ => column,
-            };
-            validate_numeric_field(&column.field())?;
             // A `DataFrame` rejects equal names, and with them equal keys
-            Ok(column.with_name(self.column_name(&[], key.as_ref())))
+            column.with_name(self.column_name(&[], key.as_ref()))
         });
-        let columns = columns.collect::<Result<_, TransformError>>()?;
+        let columns = columns.collect();
         let state = UserState {
             components: output.map(|_| ()),
         };
@@ -326,14 +321,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn booleans_are_converted_to_numbers() {
+    fn labels_are_only_encoded_explicitly() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
-        let transform = |call: &UserCall| {
+        let above_one: Call = |call| {
             let above_one = input(call).f64().unwrap().gt(1.0);
             Ok(Components::Single(above_one.into_column()))
         };
-        let columns = columns("f(x)", transform, &data, &data).unwrap();
-        assert_same(&columns, df!("f(x)" => [0.0, 1.0]));
+        for source in ["f(x)", "f(x):x"] {
+            let error = columns(source, above_one, &data, &data).unwrap_err();
+            let expected = "column `f(x)`: expected a primitive numeric dtype, received bool";
+            assert_eq!(error.to_string(), expected);
+        }
+        let columns = columns("C(f(x))", above_one, &data, &data).unwrap();
+        let expected = df!("C(f(x))[`False`]" => [true, false], "C(f(x))[`True`]" => [false, true]);
+        assert_same(&columns, expected);
     }
 
     #[test]
@@ -360,7 +361,9 @@ pub(crate) mod tests {
         let data = firm.into_frame();
         let is_a = |call: &UserCall| {
             let is_a = input(call).str().unwrap().equal("a");
-            Ok(Components::Single(is_a.into_column()))
+            Ok(Components::Single(
+                is_a.into_column().cast(&DataType::Float64)?,
+            ))
         };
         let columns = columns("f(firm)", is_a, &data, &data).unwrap();
         assert_same(&columns, df!("f(firm)" => [1.0, 0.0]));

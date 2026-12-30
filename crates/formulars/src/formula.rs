@@ -1667,21 +1667,6 @@ pub(crate) fn evaluate_terms(
     mode: Mode,
 ) -> Result<BuiltFactors, ModelError> {
     let scheduled = schedule_factors(terms);
-    if mode == Mode::Fit {
-        // Lowering encodes each bare variable of a term whose column is a string, categorical, enum
-        // or Boolean as `C`, so the remaining ones must be numeric. Transforming needs no check,
-        // since a fitted variable rejects any dtype other than the one it was fitted with
-        for factor in terms.iter().flat_map(|term| term.factors()) {
-            if let FactorKind::Variable(variable) = &factor.kind {
-                let name = variable.definition().name();
-                let column = data.column(name).map_err(TransformError::from)?;
-                validate_numeric_field(&Field::new(
-                    render_column_name(name).into(),
-                    column.dtype().clone(),
-                ))?;
-            }
-        }
-    }
     let must_be_finite = scheduled
         .iter()
         .filter_map(|factor| factor.call())
@@ -1705,6 +1690,12 @@ pub(crate) fn evaluate_terms(
                 factor.output.nullify_rows(&rows);
             }
             valid = &valid & &rows;
+        }
+    }
+    // Plain columns of labels are already encoded, and other factors need an explicit `C`
+    for factor in terms.iter().flat_map(|term| term.factors()) {
+        for column in lookup_factor(&factors, factor).values() {
+            validate_numeric_field(&column.field())?;
         }
     }
     Ok(BuiltFactors { factors, valid })
