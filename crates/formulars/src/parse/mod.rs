@@ -1183,8 +1183,8 @@ mod tests {
     fn formulas_have_a_response_terms_and_fixed_effects() {
         for (source, expected) in [
             ("y ~ x", "y ~ 1 + x"),
-            ("y ~ x | f", "y ~ x - 1 | f"),
-            ("x | f", "x - 1 | f"),
+            ("y ~ x | f", "y ~ x | f"),
+            ("x | f", "x | f"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1196,7 +1196,7 @@ mod tests {
             "y~z+C(x,omit=1)|f[t]",
             " y ~ z +\n C(\tx,\nomit\t=\t1\n) \t| f [ t ] ",
         ] {
-            assert_eq!(expand(source), ["y ~ z + C(x, omit=1) - 1 | f[t]"]);
+            assert_eq!(expand(source), ["y ~ z + C(x, omit=1) | f[t]"]);
         }
     }
 
@@ -1333,7 +1333,7 @@ mod tests {
             ("I(y - x) ~ {x*z}:w", "sub(y, x) ~ 1 + mul(x, z):w"),
             (
                 "y ~ i(f, x + 1) | g[x^2]",
-                "y ~ C(f):add(1, x) - 1 | g[pow(x, 2)]",
+                "y ~ C(f):add(1, x) | g[pow(x, 2)]",
             ),
             ("y ~ I(x)", "y ~ 1 + x"),
         ] {
@@ -1606,13 +1606,13 @@ mod tests {
             expand("sw(y, w) ~ sw(x, z) | sw0(f)"),
             [
                 "y ~ 1 + x",
-                "y ~ x - 1 | f",
+                "y ~ x | f",
                 "y ~ 1 + z",
-                "y ~ z - 1 | f",
+                "y ~ z | f",
                 "w ~ 1 + x",
-                "w ~ x - 1 | f",
+                "w ~ x | f",
                 "w ~ 1 + z",
-                "w ~ z - 1 | f",
+                "w ~ z | f",
             ]
         );
     }
@@ -1657,7 +1657,7 @@ mod tests {
             ("f:g + g:f", "f:g"),
         ] {
             let source = format!("y ~ x | {source}");
-            assert_eq!(expand(&source), [format!("y ~ x - 1 | {expected}")]);
+            assert_eq!(expand(&source), [format!("y ~ x | {expected}")]);
         }
     }
 
@@ -1691,8 +1691,8 @@ mod tests {
             ("f:g[t]", "f:g[t]"),
             ("(f + g)[t]", "f[t] + g[t]"),
         ] {
-            let formulas = expand(&format!("y ~ x - 1 | {source}"));
-            assert_eq!(formulas, [format!("y ~ x - 1 | {expected}")], "{source}");
+            let formulas = expand(&format!("y ~ 1 | {source}"));
+            assert_eq!(formulas, [format!("y ~ 1 | {expected}")], "{source}");
         }
     }
 
@@ -1700,21 +1700,24 @@ mod tests {
     fn varying_slopes_may_be_stepwise() {
         assert_eq!(
             expand("y ~ x - 1 | csw(f[[t]], g[u])"),
-            ["y ~ x - 1 | f[[t]]", "y ~ x - 1 | f[[t]] + g[u]"]
+            ["y ~ x - 1 | f[[t]]", "y ~ x | f[[t]] + g[u]"]
         );
         assert_eq!(
             expand("y ~ x - 1 | sw(f, g)[t]"),
-            ["y ~ x - 1 | f[t]", "y ~ x - 1 | g[t]"]
+            ["y ~ x | f[t]", "y ~ x | g[t]"]
         );
     }
 
     #[test]
     fn only_group_intercepts_replace_the_intercept() {
         for (source, expected) in [
-            ("y ~ x | f[t]", "y ~ x - 1 | f[t]"),
-            ("y ~ x + 1 | f", "y ~ x - 1 | f"),
+            ("y ~ x | f[t]", "y ~ x | f[t]"),
+            ("y ~ x + 1 | f", "y ~ x | f"),
+            ("y ~ x - 1 | f", "y ~ x | f"),
+            ("y ~ 0 | f", "y ~ 1 | f"),
             ("y ~ x | f[[t]]", "y ~ 1 + x | f[[t]]"),
-            ("y ~ x | f[[t]] + g", "y ~ x - 1 | f[[t]] + g"),
+            ("y ~ x - 1 | f[[t]]", "y ~ x - 1 | f[[t]]"),
+            ("y ~ x | f[[t]] + g", "y ~ x | f[[t]] + g"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1739,7 +1742,7 @@ mod tests {
     #[test]
     fn child_formulas_stay_in_their_place() {
         for source in [
-            "y ~ 1 + x + [a ~ 1 + z + [b ~ 1 + w]] + [c ~ v - 1 | f]",
+            "y ~ 1 + x + [a ~ 1 + z + [b ~ 1 + w]] + [c ~ v | f]",
             "y + [a ~ 1 + z] ~ 1 + x",
         ] {
             assert_eq!(expand(source), [source]);
