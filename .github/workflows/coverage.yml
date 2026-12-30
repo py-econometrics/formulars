@@ -78,6 +78,8 @@ jobs:
         if: github.event_name == 'pull_request'
         working-directory: coverage-base
         run: |
+          # Otherwise Cargo may reuse the PR's build of the crate for the base.
+          cargo llvm-cov clean --workspace
           cargo llvm-cov --locked --no-report
           cargo llvm-cov report --json --summary-only --output-path ../target/llvm-cov/base.json
       - name: Reject function coverage regressions
