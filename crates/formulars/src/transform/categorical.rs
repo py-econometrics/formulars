@@ -2,7 +2,7 @@ use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey};
-use crate::render::{render_literal, render_scalar};
+use crate::render::{render_label, render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
@@ -346,10 +346,7 @@ impl TransformDefinition for CategoricalDefinition {
     }
 
     fn render_key(&self, key: &ComponentKey) -> String {
-        let ComponentKey::Scalar(label) = key else {
-            unreachable!("the columns of a categorical have scalar keys");
-        };
-        format!("`{}`", render_scalar(label).replace('`', "``"))
+        render_label(key)
     }
 }
 

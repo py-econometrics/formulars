@@ -395,7 +395,7 @@ impl<'a> IntoIterator for &'a BuiltFormulas {
 pub enum ModelError {
     Validation(ValidationError),
     Transform(TransformError),
-    TransformCall(String),
+    TransformCall { call: String, error: TransformError },
     Saved(String),
 }
 
@@ -428,7 +428,8 @@ impl std::fmt::Display for ModelError {
         match self {
             Self::Validation(error) => error.fmt(f),
             Self::Transform(error) => error.fmt(f),
-            Self::TransformCall(message) | Self::Saved(message) => f.write_str(message),
+            Self::TransformCall { call, error } => write!(f, "{call}: {error}"),
+            Self::Saved(message) => f.write_str(message),
         }
     }
 }

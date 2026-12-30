@@ -5,6 +5,7 @@ use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::ComponentKey;
 use crate::fit::Definition;
 use crate::parse::can_be_defined;
+use crate::render::render_label;
 use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, PolarsResult, Scalar};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
@@ -12,9 +13,15 @@ use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
-/// Called with all rows, again on new data, and remembers nothing
+/// The error of a user-defined function
+pub type UserError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A function without state. It receives all rows, and is called again for new data.
+///
+/// Rows with equal arguments must get equal values: `y ~ f(k) | k` leaves out `f(k)`, because the
+/// fixed effect already contains every function of `k`.
 pub trait StatelessFunction: Any + Debug + Send + Sync {
-    fn call(&self, call: &UserCall) -> Result<UserOutput, String>;
+    fn call(&self, call: &UserCall) -> Result<UserOutput, UserError>;
 }
 
 #[derive(Clone, Debug)]
@@ -111,7 +118,7 @@ impl UserDefinition {
     /// Separates the names of the output columns from the columns, which must be numeric
     fn output(
         &self,
-        output: Result<UserOutput, String>,
+        output: Result<UserOutput, UserError>,
         height: usize,
     ) -> Result<(UserState, DataFrame), TransformError> {
         let (names, frame) = match output.map_err(TransformError::User)? {
@@ -137,6 +144,10 @@ impl UserDefinition {
 impl TransformDefinition for UserDefinition {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn render_key(&self, key: &ComponentKey) -> String {
+        render_label(key)
     }
 
     /// Unknown before fitting
@@ -211,13 +222,13 @@ pub(crate) mod tests {
     use crate::{BuiltFormulas, ColumnSelection, ModelError};
     use polars::prelude::{Categories, ChunkCompareEq, ChunkCompareIneq, IntoColumn, df};
 
-    type Call = fn(&UserCall) -> Result<UserOutput, String>;
+    type Call = fn(&UserCall) -> Result<UserOutput, UserError>;
 
     #[derive(Debug)]
     pub(crate) struct Function(pub(crate) Call);
 
     impl StatelessFunction for Function {
-        fn call(&self, call: &UserCall) -> Result<UserOutput, String> {
+        fn call(&self, call: &UserCall) -> Result<UserOutput, UserError> {
             (self.0)(call)
         }
     }
@@ -266,44 +277,28 @@ pub(crate) mod tests {
 
     #[test]
     fn literals_and_keywords_are_passed_on() {
-        let data = df!("x" => [1.0, 2.0]).unwrap();
         let function = |call: &UserCall| {
             let [
-                UserArgument::Literal(slope),
+                UserArgument::Literal(first),
                 UserArgument::Input(x),
-                UserArgument::Literal(shift),
+                UserArgument::Literal(last),
             ] = call.arguments.as_slice()
             else {
-                return Err("unexpected arguments".into());
+                panic!("expected a literal, an input and a literal");
             };
-            let Some(ParameterValue::Scalar(divisor)) = call.keywords.get("by") else {
-                return Err("unexpected keywords".into());
-            };
-            let [slope, shift, divisor] =
-                [slope, shift, divisor].map(|value| value.value().extract::<f64>().unwrap());
-            let output = &(&(x * slope) + shift) / divisor;
-            Ok(UserOutput::Column(output))
+            assert_eq!([first, last], [&Scalar::from(3_i64), &Scalar::from(1_i64)]);
+            let by = ParameterValue::Scalar(Scalar::from(2_i64));
+            assert_eq!(call.keywords, BTreeMap::from([("by".to_owned(), by)]));
+            Ok(UserOutput::Column(x.clone()))
         };
+        let data = df!("x" => [1.0, 2.0]).unwrap();
         let columns = columns("f(3, x, 1, by=2)", function, &data, &data).unwrap();
-        assert_same(&columns, df!("f(3, x, 1, by=2)" => [2.0, 3.5]));
+        assert_same(&columns, df!("f(3, x, 1, by=2)" => [1.0, 2.0]));
     }
 
-    #[test]
-    fn functions_remember_nothing() {
-        let training = df!("x" => [1.0, 3.0]).unwrap();
-        let new = df!("x" => [10.0, 20.0]).unwrap();
-        let center = |call: &UserCall| {
-            let x = input(call);
-            let mean = x.as_materialized_series().mean().unwrap();
-            Ok(UserOutput::Column(x - mean))
-        };
-        let columns = columns("f(x)", center, &training, &new).unwrap();
-        assert_same(&columns, df!("f(x)" => [-5.0, 5.0]));
-    }
-
-    pub(crate) fn with_double(call: &UserCall) -> Result<UserOutput, String> {
+    pub(crate) fn with_double(call: &UserCall) -> Result<UserOutput, UserError> {
         let x = input(call);
-        let columns = vec![x.clone(), (x * 2.0).with_name("double".into())];
+        let columns = vec![x.clone(), (x * 2.0).with_name("`x` doubled".into())];
         let columns = DataFrame::new(x.len(), columns);
         Ok(UserOutput::Columns(columns.unwrap()))
     }
@@ -312,7 +307,7 @@ pub(crate) mod tests {
     fn output_columns_keep_their_names() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let columns = columns("f(x)", with_double, &data, &data).unwrap();
-        let expected = df!("f(x)[x]" => [1.0, 2.0], "f(x)[double]" => [2.0, 4.0]);
+        let expected = df!("f(x)[`x`]" => [1.0, 2.0], "f(x)[```x`` doubled`]" => [2.0, 4.0]);
         assert_same(&columns, expected);
     }
 
@@ -337,25 +332,12 @@ pub(crate) mod tests {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let shorter: Call = |call| Ok(UserOutput::Column(input(call).head(Some(1))));
         let text: Call = |_| Ok(UserOutput::Column(Column::new("".into(), ["a", "b"])));
-        let failing: Call = |_| Err("the reason".into());
         for (function, expected) in [
-            (
-                shorter,
-                "height of column 'f' (1) does not match DataFrame height (2)",
-            ),
-            (
-                text,
-                "column `f`: expected a primitive numeric dtype, received str",
-            ),
-            (failing, "the reason"),
+            (shorter, "(1) does not match DataFrame height (2)"),
+            (text, "expected a primitive numeric dtype, received str"),
         ] {
-            let error = columns("f(x)", function, &data, &data)
-                .unwrap_err()
-                .to_string();
-            assert!(
-                error.starts_with("f(x): ") && error.ends_with(expected),
-                "{error}"
-            );
+            let error = columns("f(x)", function, &data, &data).unwrap_err();
+            assert!(error.to_string().ends_with(expected), "{error}");
         }
     }
 

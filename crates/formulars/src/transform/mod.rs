@@ -25,7 +25,7 @@ use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
 pub(crate) use user::UserDefinition;
-use user::UserState;
+use user::{UserError, UserState};
 
 use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey};
@@ -413,7 +413,7 @@ pub enum TransformError {
     NumericalError(String),
     InvalidParameter(String),
     /// An error in a user-defined function
-    User(String),
+    User(UserError),
     Polars(PolarsError),
 }
 
@@ -428,7 +428,7 @@ impl std::error::Error for TransformError {}
 impl std::fmt::Display for TransformError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::User(message) => f.write_str(message),
+            Self::User(error) => error.fmt(f),
             Self::NotFitted => f.write_str("cannot transform before fitting"),
             Self::InputCountMismatch { expected, actual } => {
                 write!(

@@ -18,7 +18,6 @@ use polars_arrow::bitmap::Bitmap;
 use polars_arrow::compute::utils::combine_validities_and;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use winnow::Parser;
 use winnow::combinator::fail;
@@ -1570,8 +1569,14 @@ pub(crate) fn restore_factors(
     Ok(restored)
 }
 
-fn call_result<T>(factor: &Factor, result: Result<T, impl Display>) -> Result<T, ModelError> {
-    result.map_err(|error| ModelError::TransformCall(format!("{}: {error}", factor.render())))
+fn call_result<T>(
+    factor: &Factor,
+    result: Result<T, impl Into<TransformError>>,
+) -> Result<T, ModelError> {
+    result.map_err(|error| ModelError::TransformCall {
+        call: factor.render(),
+        error: error.into(),
+    })
 }
 
 fn schedule_factors(terms: &[&Term]) -> Vec<Arc<Factor>> {

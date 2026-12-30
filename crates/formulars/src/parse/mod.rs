@@ -930,6 +930,10 @@ fn build_call(
 
 /// Whether `name` is unknown, but valid as the name of a function
 pub(crate) fn can_be_defined(name: &str) -> bool {
+    // Built-in transforms that can't be called in a formula, so they are unknown to the parser
+    if matches!(name, "F" | "G" | "interaction") {
+        return false;
+    }
     let source = format!("{name}(x)");
     let error = parse(&source).err();
     let cause = error.as_ref().and_then(|error| error.inner().cause());
@@ -1822,7 +1826,7 @@ mod tests {
     fn functions_need_a_new_and_valid_name() {
         for name in [
             "log", "exp", "sqrt", "add", "sub", "mul", "div", "pow", "center", "scale", "C",
-            "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "", "a b", "f(x) + g",
+            "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "F", "G", "", "a b", "f(x) + g",
         ] {
             let expected = format!("`{name}` is built in or not a valid name");
             assert_eq!(functions(name).unwrap_err(), expected);

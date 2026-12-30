@@ -1,3 +1,4 @@
+use crate::formula::ComponentKey;
 use crate::parse::{is_identifier_character, parse_scalar, parser_input};
 use crate::transform::ParameterValue;
 use crate::transform::user::UserFunctions;
@@ -15,8 +16,20 @@ pub(crate) fn render_column_name(name: &str) -> String {
     if can_be_bare {
         name.to_owned()
     } else {
-        format!("`{}`", name.replace('`', "``"))
+        in_backticks(name)
     }
+}
+
+/// Renders the label of an output column. In backticks, since it can contain any character
+pub(crate) fn render_label(key: &ComponentKey) -> String {
+    let ComponentKey::Scalar(label) = key else {
+        unreachable!("labels are scalars");
+    };
+    in_backticks(&render_scalar(label))
+}
+
+fn in_backticks(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
 }
 
 pub(crate) fn render_call<'a>(
