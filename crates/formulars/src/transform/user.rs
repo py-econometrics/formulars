@@ -1,10 +1,15 @@
+use super::codes::row_validity;
 use super::input::{PreparedInput, output_column_name};
+use super::state::{ExportState, TransformState};
 use super::{ArgumentCount, ParameterValue, Transform, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::parse::{is_built_in, is_identifier};
 use crate::render::render_label;
 use crate::{Components, Formula, Term};
-use polars::prelude::{Column, DataFrame, Scalar};
+use polars::prelude::{
+    BooleanChunked, Column, DataFrame, IdxCa, NewChunkedArray, PolarsResult, Scalar,
+};
+use polars_arrow::bitmap::Bitmap;
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -17,15 +22,28 @@ pub trait StatelessTransform: Any + Debug + Send + Sync {
     fn transform(&self, call: &UserCall) -> Result<Components<Column>, UserError>;
 }
 
+/// Learns a state from the rows without missing values. The formula keeps the state
+pub trait StatefulTransform: Any + Debug + Send + Sync {
+    fn fit(&self, call: &UserCall) -> Result<TransformState, UserError>;
+    fn transform(
+        &self,
+        state: &TransformState,
+        call: &UserCall,
+    ) -> Result<Components<Column>, UserError>;
+}
+
 #[derive(Clone, Debug)]
 pub enum UserTransform {
     Stateless(Arc<dyn StatelessTransform>),
+    Stateful(Arc<dyn StatefulTransform>),
 }
 
 impl PartialEq for UserTransform {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Stateless(left), Self::Stateless(right)) => Arc::ptr_eq(left, right),
+            (Self::Stateful(left), Self::Stateful(right)) => Arc::ptr_eq(left, right),
+            _ => false,
         }
     }
 }
@@ -110,6 +128,67 @@ impl UserDefinition {
             keywords: self.keywords.clone(),
         }
     }
+
+    /// The output for `input`. A stateful transform learns its state unless it is given
+    fn evaluate(
+        &self,
+        learned: Option<&TransformState>,
+        input: &PreparedInput,
+    ) -> Result<(UserState, DataFrame), TransformError> {
+        // Stateful transforms only receive the rows without missing values
+        let valid = match &self.transform {
+            UserTransform::Stateless(_) => None,
+            UserTransform::Stateful(_) => row_validity(&input.frame),
+        };
+        let valid = valid.filter(|valid| valid.unset_bits() > 0);
+        if let Some(valid) = valid {
+            let rows = BooleanChunked::from_bitmap("".into(), valid.clone());
+            let input = PreparedInput {
+                frame: input.frame.filter(&rows)?,
+                fields: input.fields.clone(),
+            };
+            let (state, output) = self.evaluate(learned, &input)?;
+            return Ok((state, restore_rows(&output, &valid)?));
+        }
+
+        let call = self.call(input);
+        let (learned, output) = match &self.transform {
+            UserTransform::Stateless(transform) => {
+                (TransformState::default(), transform.transform(&call))
+            }
+            UserTransform::Stateful(transform) => {
+                let learned = match learned {
+                    Some(learned) => learned.clone(),
+                    None => transform.fit(&call).map_err(TransformError::User)?,
+                };
+                let output = transform.transform(&learned, &call);
+                (learned, output)
+            }
+        };
+        let output = output.map_err(TransformError::User)?;
+        let components = output.clone().map(|_| ());
+        let columns = output
+            .into_vec()
+            .into_iter()
+            .enumerate()
+            .map(|(position, (_, column))| column.with_name(output_column_name(position)))
+            .collect();
+        let output = DataFrame::new(input.frame.height(), columns)?;
+        let state = UserState {
+            components,
+            learned,
+        };
+        Ok((state, output))
+    }
+}
+
+/// Puts `rows` back where `valid` is true. The other rows are missing
+fn restore_rows(rows: &DataFrame, valid: &Bitmap) -> PolarsResult<DataFrame> {
+    let mut positions = 0..;
+    let positions = valid
+        .iter()
+        .map(|valid| if valid { positions.next() } else { None });
+    rows.take(&IdxCa::from_iter_options("".into(), positions))
 }
 
 impl TransformDefinition for UserDefinition {
@@ -136,6 +215,14 @@ impl TransformDefinition for UserDefinition {
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct UserState {
     pub(super) components: Components<()>,
+    /// Empty for stateless transforms
+    learned: TransformState,
+}
+
+impl ExportState for UserState {
+    fn export_state(&self) -> TransformState {
+        self.learned.clone()
+    }
 }
 
 impl Definition<UserState> for UserDefinition {
@@ -152,7 +239,7 @@ impl Definition<UserState> for UserDefinition {
         state: &UserState,
         input: &PreparedInput,
     ) -> Result<DataFrame, TransformError> {
-        let (current, output) = self.fit_transform(input)?;
+        let (current, output) = self.evaluate(Some(&state.learned), input)?;
         if current.components != state.components {
             let message = "returned other columns than when it was fitted";
             return Err(TransformError::User(message.into()));
@@ -164,19 +251,7 @@ impl Definition<UserState> for UserDefinition {
         &self,
         input: &PreparedInput,
     ) -> Result<(UserState, DataFrame), TransformError> {
-        let UserTransform::Stateless(transform) = &self.transform;
-        let output = transform
-            .transform(&self.call(input))
-            .map_err(TransformError::User)?;
-        let components = output.clone().map(|_| ());
-        let columns = output
-            .into_vec()
-            .into_iter()
-            .enumerate()
-            .map(|(position, (_, column))| column.with_name(output_column_name(position)))
-            .collect();
-        let output = DataFrame::new(input.frame.height(), columns)?;
-        Ok((UserState { components }, output))
+        self.evaluate(None, input)
     }
 }
 
@@ -184,8 +259,9 @@ impl Definition<UserState> for UserDefinition {
 pub(crate) mod tests {
     use super::*;
     use crate::ComponentKey;
-    use crate::{BuiltFormulas, ColumnSelection, ModelError};
-    use polars::prelude::{ChunkCompareIneq, IntoColumn, PolarsResult, df};
+    use crate::{BuiltFormulas, ColumnSelection, FittedFormula, FittedFormulas};
+    use crate::{ModelError, Role, StateValue};
+    use polars::prelude::{ChunkAgg, ChunkCompareIneq, IntoColumn, df};
 
     type Call = fn(&UserCall) -> Result<Components<Column>, UserError>;
 
@@ -354,5 +430,82 @@ pub(crate) mod tests {
             "center(z)" => [Some(-1.0), None, Some(1.0)],
         );
         assert_same(&columns, expected);
+    }
+
+    /// Divides by the largest value that it was fitted with
+    #[derive(Debug)]
+    struct Share;
+
+    impl StatefulTransform for Share {
+        fn fit(&self, call: &UserCall) -> Result<TransformState, UserError> {
+            let x = input(call).f64().unwrap();
+            if x.null_count() > 0 {
+                return Err("received a missing value".into());
+            }
+            let largest = StateValue::Scalar(x.max().ok_or("received no rows")?.into());
+            Ok(TransformState::new([("largest".to_owned(), largest)]))
+        }
+
+        fn transform(
+            &self,
+            state: &TransformState,
+            call: &UserCall,
+        ) -> Result<Components<Column>, UserError> {
+            if input(call).null_count() > 0 {
+                return Err("received a missing value".into());
+            }
+            let Some(StateValue::Scalar(largest)) = state.get("largest") else {
+                return Err("expected the state from `fit`".into());
+            };
+            Ok(Components::Single(
+                input(call) / largest.value().extract::<f64>().unwrap(),
+            ))
+        }
+    }
+
+    #[test]
+    fn states_are_learned_once_and_reused() {
+        let data = df!("x" => [1.0, 4.0]).unwrap();
+        let share = UserTransform::Stateful(Arc::new(Share));
+        let models = fit("f(x)", share, &data).unwrap();
+        assert_same(&design(&models), df!("f(x)" => [0.25, 1.0]));
+
+        let fitted = models.fitted();
+        let terms = fitted.iter().next().unwrap().terms(Role::Independent);
+        let state = terms[0].term().factors()[0].call().unwrap().state();
+        match state.unwrap().get("largest") {
+            Some(StateValue::Scalar(largest)) => assert_eq!(largest, &Scalar::from(4.0)),
+            state => panic!("expected a scalar, received {state:?}"),
+        }
+
+        let saved = fitted.save().unwrap();
+        let called = UserTransforms::from_formulas(fitted.iter().map(FittedFormula::formula));
+        let restored = FittedFormulas::restore_with(&saved, &called).unwrap();
+        let new = df!("x" => [8.0]).unwrap();
+        for fitted in [fitted, restored] {
+            let models = fitted.transform(&new).unwrap();
+            assert_same(&design(&models), df!("f(x)" => [2.0]));
+        }
+    }
+
+    #[test]
+    fn transforms_only_receive_complete_rows() {
+        // The largest value is in a row that is left out because of `z`
+        let x = [Some(1.0), Some(100.0), None, Some(4.0)];
+        let z = [Some(2.0), None, Some(3.0), Some(1.0)];
+        let data = df!("x" => x, "z" => z).unwrap();
+        let share = UserTransform::Stateful(Arc::new(Share));
+        let models = fit("f(x) + z", share, &data).unwrap();
+        let expected = df!(
+            "f(x)" => [Some(0.25), None, None, Some(1.0)],
+            "z" => [Some(2.0), None, None, Some(1.0)],
+        );
+        assert_same(&design(&models), expected);
+        let new = data.reverse();
+        let expected = df!(
+            "f(x)" => [Some(1.0), None, None, Some(0.25)],
+            "z" => [Some(1.0), None, None, Some(2.0)],
+        );
+        assert_same(&design(&models.transform(&new).unwrap()), expected);
     }
 }

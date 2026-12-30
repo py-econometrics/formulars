@@ -25,7 +25,7 @@ use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
 pub(crate) use user::UserDefinition;
-use user::{UserError, UserState};
+use user::{UserError, UserState, UserTransform};
 
 use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey, Components};
@@ -248,7 +248,8 @@ impl Transform {
 
     pub(crate) fn is_stateless(&self) -> bool {
         match self {
-            Self::Expression(_) | Self::G(_) | Self::User(_) => true,
+            Self::Expression(_) | Self::G(_) => true,
+            Self::User(user) => matches!(user.definition().transform, UserTransform::Stateless(_)),
             Self::C(_)
             | Self::Poly(_)
             | Self::Standardize(_)
@@ -384,7 +385,7 @@ impl Transform {
                 standardize.state().map(|_| TransformState::default())
             }
             Self::F(integer) => integer.state().map(ExportState::export_state),
-            Self::User(user) => user.state().map(|_| TransformState::default()),
+            Self::User(user) => user.state().map(ExportState::export_state),
 
             Self::Expression(_) => Some(TransformState::default()),
             Self::G(_) => Some(TransformState::default()),
