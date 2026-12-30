@@ -285,6 +285,13 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn transforms_can_be_read_as_their_own_type() {
+        let transform = UserTransform::Stateless(Arc::new(Closure(with_double)));
+        assert!(transform.downcast_ref::<Closure>().is_some());
+        assert!(transform.downcast_ref::<Call>().is_none());
+    }
+
+    #[test]
     fn output_columns_keep_their_names() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let columns = columns("f(x)", with_double, &data, &data).unwrap();
