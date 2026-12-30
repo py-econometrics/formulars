@@ -21,6 +21,10 @@ pub(crate) struct SplineDefinition {
     knots: Option<Vec<f64>>,
     degree: usize,
     include_intercept: bool,
+    /// The smallest value of the training data unless given
+    lower_bound: Option<f64>,
+    /// The largest value of the training data unless given
+    upper_bound: Option<f64>,
 }
 
 impl SplineDefinition {
@@ -28,12 +32,16 @@ impl SplineDefinition {
     pub(crate) const KNOTS_PARAMETER: &str = "knots";
     pub(crate) const DEGREE_PARAMETER: &str = "degree";
     pub(crate) const INTERCEPT_PARAMETER: &str = "include_intercept";
+    pub(crate) const LOWER_PARAMETER: &str = "lower_bound";
+    pub(crate) const UPPER_PARAMETER: &str = "upper_bound";
 
     pub(crate) fn from_parameters(
         df: Option<ParameterValue>,
         knots: Option<ParameterValue>,
         degree: Option<ParameterValue>,
         include_intercept: Option<ParameterValue>,
+        lower_bound: Option<ParameterValue>,
+        upper_bound: Option<ParameterValue>,
     ) -> Result<Self, TransformError> {
         let degree = count(Self::DEGREE_PARAMETER, degree)?.unwrap_or(3);
         let include_intercept = match include_intercept.as_ref().map(scalar) {
@@ -77,6 +85,12 @@ impl SplineDefinition {
             knots,
             degree,
             include_intercept,
+            lower_bound: lower_bound
+                .map(|bound| number(Self::LOWER_PARAMETER, &bound))
+                .transpose()?,
+            upper_bound: upper_bound
+                .map(|bound| number(Self::UPPER_PARAMETER, &bound))
+                .transpose()?,
         })
     }
 
@@ -155,7 +169,7 @@ impl TransformDefinition for SplineDefinition {
                 ParameterValue::List(knots.iter().copied().map(Scalar::from).collect()),
             ),
         };
-        BTreeMap::from([
+        let mut parameters = BTreeMap::from([
             knots,
             (
                 Self::DEGREE_PARAMETER,
@@ -165,7 +179,16 @@ impl TransformDefinition for SplineDefinition {
                 Self::INTERCEPT_PARAMETER,
                 ParameterValue::Scalar(Scalar::from(self.include_intercept)),
             ),
-        ])
+        ]);
+        for (name, bound) in [
+            (Self::LOWER_PARAMETER, self.lower_bound),
+            (Self::UPPER_PARAMETER, self.upper_bound),
+        ] {
+            if let Some(bound) = bound {
+                parameters.insert(name, ParameterValue::Scalar(Scalar::from(bound)));
+            }
+        }
+        parameters
     }
 
     fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
@@ -233,10 +256,12 @@ impl Definition<SplineState> for SplineDefinition {
                 "no finite values to place the knots at".into(),
             ));
         };
-        if lower == upper {
-            return Err(TransformError::NumericalError(
-                "the input is constant".into(),
-            ));
+        let lower = self.lower_bound.unwrap_or(lower);
+        let upper = self.upper_bound.unwrap_or(upper);
+        if lower >= upper {
+            return Err(TransformError::NumericalError(format!(
+                "the input has no range between {lower} and {upper}"
+            )));
         }
 
         let given = self.knots.as_deref().unwrap_or_default();
@@ -388,6 +413,15 @@ mod tests {
     }
 
     #[test]
+    fn bounds_replace_the_range_of_the_data() {
+        // The knots are 0, 3 and 8
+        let source = "bs(x, 2, degree=1, lower_bound=0, upper_bound=8)";
+        for (x, expected) in [(1.5, [0.5, 0.0]), (8.0, [0.0, 1.0])] {
+            assert_row(source, &[2.0, 3.0, 4.0], x, &expected);
+        }
+    }
+
+    #[test]
     fn new_data_reuses_the_fitted_knots() {
         // The knots are 0, 2 and 4
         let training = [0.0, 1.0, 2.0, 3.0, 4.0];
@@ -410,6 +444,14 @@ mod tests {
         for values in [&[2.0, 2.0][..], &[], &[f64::INFINITY]] {
             let data = data(values);
             assert!(columns("bs(x)", &data, &data).is_err(), "{values:?}");
+        }
+        let data = data(&[2.0, 3.0]);
+        for source in [
+            "bs(x, lower_bound=5)",
+            "bs(x, lower_bound=4, upper_bound=1)",
+        ] {
+            let error = columns(source, &data, &data).unwrap_err().to_string();
+            assert!(error.contains("has no range between"), "{error}");
         }
     }
 }
