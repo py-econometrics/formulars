@@ -1,7 +1,9 @@
 use super::input::{PreparedInput, output_column_name, validate_numeric_field};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use polars::error::PolarsError;
-use polars::prelude::{DataFrame, DataType, Expr, Field, IntoLazy, col, lit};
+use polars::prelude::{
+    ChunkApply, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy, col, lit,
+};
 
 #[derive(Clone, Copy, Debug)]
 enum ExpressionBuilder {
@@ -100,11 +102,38 @@ impl TransformDefinition for ExpressionTransform {
     }
 }
 
+/// Applies `function` to each value, keeping missing ones
+fn map_values(input: Expr, function: fn(f64) -> f64) -> Expr {
+    input.map(
+        move |column| Ok(column.f64()?.apply_values(function).into_column()),
+        |_, field| Ok(field.clone()),
+    )
+}
+
 impl ExpressionTransform {
     pub(crate) const LOG: Self = Self {
         name: "log",
         input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Unary(|x| x.log(lit(std::f64::consts::E))),
+    };
+
+    // `Expr::log` divides two logarithms, so that `log10(1000)` would be 2.9999999999999996
+    pub(crate) const LOG2: Self = Self {
+        name: "log2",
+        input_policy: InputPolicy::NumericFloat64,
+        build: ExpressionBuilder::Unary(|x| map_values(x, f64::log2)),
+    };
+
+    pub(crate) const LOG10: Self = Self {
+        name: "log10",
+        input_policy: InputPolicy::NumericFloat64,
+        build: ExpressionBuilder::Unary(|x| map_values(x, f64::log10)),
+    };
+
+    pub(crate) const LOG1P: Self = Self {
+        name: "log1p",
+        input_policy: InputPolicy::NumericFloat64,
+        build: ExpressionBuilder::Unary(Expr::log1p),
     };
 
     pub(crate) const EXP: Self = Self {
@@ -117,6 +146,12 @@ impl ExpressionTransform {
         name: "sqrt",
         input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Unary(Expr::sqrt),
+    };
+
+    pub(crate) const ABS: Self = Self {
+        name: "abs",
+        input_policy: InputPolicy::NumericFloat64,
+        build: ExpressionBuilder::Unary(|x| map_values(x, f64::abs)),
     };
 
     pub(crate) const ADD: Self = Self {
@@ -211,9 +246,17 @@ mod tests {
 
     #[test]
     fn functions_compute_their_values() {
-        let data = df!("e" => [std::f64::consts::E], "one" => [1.0], "nine" => [9.0]).unwrap();
+        let data = df!(
+            "e" => [std::f64::consts::E], "one" => [1.0], "nine" => [9.0],
+            "power" => [1_i64 << 29], "thousand" => [1000], "small" => [-1e-20],
+        )
+        .unwrap();
         for (source, expected) in [
             ("log(e)", 1.0),
+            ("log2(power)", 29.0),
+            ("log10(thousand)", 3.0),
+            ("log1p(small)", -1e-20),
+            ("abs(small)", 1e-20),
             ("exp(one)", std::f64::consts::E),
             ("sqrt(nine)", 3.0),
         ] {
@@ -243,7 +286,7 @@ mod tests {
     #[test]
     fn missing_arguments_give_missing_values() {
         let data = df!("x" => [None::<f64>]).unwrap();
-        for source in ["log(x)", "exp(x)", "sqrt(x)", "add(1, x)"] {
+        for source in ["log(x)", "log2(x)", "exp(x)", "sqrt(x)", "add(1, x)"] {
             assert_eq!(evaluate(source, &data), [None], "{source}");
         }
     }
