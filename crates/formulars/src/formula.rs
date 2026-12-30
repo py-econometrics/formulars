@@ -1206,7 +1206,7 @@ pub enum ComponentKey {
 pub enum Components<T> {
     /// One column, e.g., `log(x)`
     Single(T),
-    /// Multiple columns, e.g., `poly(x, degree=2)[1]` and `poly(x, degree=2)[1]`
+    /// Multiple columns, e.g., `poly(x, degree=2)[1]` and `poly(x, degree=2)[2]`
     Expanded(Vec<(ComponentKey, T)>),
 }
 
