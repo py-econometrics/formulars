@@ -293,14 +293,14 @@ impl Factor {
         }
     }
 
-    /// Whether the columns of a fitted factor have keys
     fn expands(&self) -> Result<bool, TransformError> {
-        match &self.kind {
-            FactorKind::Literal(_) | FactorKind::Variable(_) => Ok(false),
+        let expands = match &self.kind {
+            FactorKind::Literal(_) | FactorKind::Variable(_) => false,
             FactorKind::Call { transform, .. } => {
-                Ok(matches!(transform.components()?, Components::Expanded(_)))
+                matches!(transform.components()?, Components::Expanded(_))
             }
-        }
+        };
+        Ok(expands)
     }
 
     pub fn call(&self) -> Option<TransformCall<'_>> {
@@ -1202,12 +1202,11 @@ pub enum ComponentKey {
     Tuple(Vec<ComponentKey>),
 }
 
-/// The columns that a transform returns, and `T` for each of them
 #[derive(Clone, Debug, PartialEq)]
 pub enum Components<T> {
-    /// One column, which is named after the call: `log(x)`
+    /// One column, e.g., `log(x)`
     Single(T),
-    /// One column for each key, which is part of its name: `poly(x, degree=2)[1]`
+    /// Multiple columns, e.g., `poly(x, degree=2)[1]` and `poly(x, degree=2)[1]`
     Expanded(Vec<(ComponentKey, T)>),
 }
 
@@ -1222,7 +1221,6 @@ impl<T> Components<T> {
         }
     }
 
-    /// Each column with its key, if it has one
     pub(crate) fn into_vec(self) -> Vec<(Option<ComponentKey>, T)> {
         match self {
             Self::Single(value) => vec![(None, value)],
@@ -1527,8 +1525,7 @@ fn evaluate_factors(
                     .iter()
                     .map(|argument| lookup_factor(&evaluated, argument))
                     .collect::<Vec<_>>();
-                // Only an interaction can combine the keys of its arguments
-                if !matches!(transform, Transform::Interaction(_)) {
+                if !transform.accepts_expanding() {
                     for argument in &arguments {
                         if argument.fitted.factor.expands()? {
                             return Err(ValidationError::InvalidTransformComposition.into());

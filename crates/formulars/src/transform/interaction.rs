@@ -166,6 +166,10 @@ impl TransformDefinition for InteractionDefinition {
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(2)
     }
+
+    fn accepts_expanding(&self) -> bool {
+        true
+    }
 }
 
 impl Definition<InteractionState> for InteractionDefinition {

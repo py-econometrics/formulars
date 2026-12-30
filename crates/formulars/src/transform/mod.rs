@@ -175,6 +175,10 @@ pub(crate) trait TransformDefinition {
         false
     }
 
+    fn accepts_expanding(&self) -> bool {
+        false
+    }
+
     fn deduplicate_inputs(&self) -> bool {
         false
     }
@@ -211,6 +215,10 @@ impl Transform {
 
     pub(crate) fn commutes(&self) -> bool {
         self.definition().commutes()
+    }
+
+    pub(crate) fn accepts_expanding(&self) -> bool {
+        self.definition().accepts_expanding()
     }
 
     pub(crate) fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
