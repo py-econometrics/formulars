@@ -423,12 +423,17 @@ fn parse_transform_argument_keyword(cursor: &mut &str) -> ModalResult<TransformC
 #[derive(Debug, PartialEq, Eq)]
 enum ConstructionError {
     Unsupported,
+    LostFactor(String),
 }
 
 impl std::fmt::Display for ConstructionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("operation is not supported"),
+            Self::LostFactor(factor) => write!(
+                f,
+                "the product repeats `{factor}`, use `I({factor}**2)` for its square"
+            ),
         }
     }
 }
@@ -442,6 +447,25 @@ fn construction_result<T>(cursor: &mut &str, value: Option<T>) -> ModalResult<T>
             ConstructionError::Unsupported,
         ))
     })
+}
+
+/// Constructs a product of `left` and `right`, unless it would silently drop a factor
+fn construct_product<L: ast::Layer>(
+    cursor: &mut &str,
+    operator: ast::BinaryOperator,
+    left: ast::ExpressionAst<L>,
+    right: ast::ExpressionAst<L>,
+) -> ModalResult<ast::ExpressionAst<L>> {
+    if let Some(factor) = left.lost_factor(&right) {
+        return Err(ErrMode::Cut(ContextError::from_external_error(
+            &*cursor,
+            ConstructionError::LostFactor(factor.render()),
+        )));
+    }
+    construction_result(
+        cursor,
+        ast::ExpressionAst::binary(operator, left, right).ok(),
+    )
 }
 
 fn parse_node<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::ExpressionAst<L>> {
@@ -473,28 +497,13 @@ fn parse_node<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::ExpressionAs
                 )
             })),
             '*'.value(Left(PRODUCT_PRECEDENCE, |cursor, left, right| {
-                construction_result(
-                    cursor,
-                    ast::ExpressionAst::<L>::binary(
-                        ast::BinaryOperator::InteractFully,
-                        left,
-                        right,
-                    )
-                    .ok(),
-                )
+                construct_product(cursor, ast::BinaryOperator::InteractFully, left, right)
             })),
             '/'.value(Left(PRODUCT_PRECEDENCE, |cursor, left, right| {
-                construction_result(
-                    cursor,
-                    ast::ExpressionAst::<L>::binary(ast::BinaryOperator::Nest, left, right).ok(),
-                )
+                construct_product(cursor, ast::BinaryOperator::Nest, left, right)
             })),
             ':'.value(Right(INTERACTION_PRECEDENCE, |cursor, left, right| {
-                construction_result(
-                    cursor,
-                    ast::ExpressionAst::<L>::binary(ast::BinaryOperator::Interact, left, right)
-                        .ok(),
-                )
+                construct_product(cursor, ast::BinaryOperator::Interact, left, right)
             })),
         )))
         .postfix(postfix::<L>)
@@ -586,8 +595,9 @@ impl ParseAtom for ast::Forbidden {
     }
 }
 
-impl ParseAtom for Term {
+impl ParseAtom for ast::WrittenTerm {
     fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
+        let marked = cursor.starts_with("I(") || cursor.starts_with('{');
         alt((
             take_while(1.., is_identifier_character)
                 .verify(|name: &str| matches!(name, "0" | "1"))
@@ -595,14 +605,15 @@ impl ParseAtom for Term {
             parse_i_call.map(|term| (term, false)),
             parse_factor.map(|factor| (Term::from(factor), false)),
         ))
+        .map(|(term, negate)| (Self { term, marked }, negate))
         .parse_next(cursor)
     }
 }
 
 impl ParseAtom for VariableDefinition {
     fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
-        let (term, negate) = Term::parse(cursor)?;
-        construction_result(cursor, Self::try_from(term).ok()).map(|value| (value, negate))
+        let (atom, negate) = ast::WrittenTerm::parse(cursor)?;
+        construction_result(cursor, Self::try_from(atom.term).ok()).map(|value| (value, negate))
     }
 }
 
@@ -1091,8 +1102,33 @@ mod tests {
             ("y ~ x + x", "y ~ 1 + x"),
             ("y ~ x:x", "y ~ 1 + x"),
             ("y ~ a:b + b:a", "y ~ 1 + a:b"),
+            ("y ~ x:z:x", "y ~ 1 + x:z"),
+            ("y ~ a*b*a", "y ~ 1 + a + b + a:b"),
+            ("y ~ log(x):log(x)", "y ~ 1 + log(x)"),
+            ("y ~ I(x):I(x)", "y ~ 1 + x"),
+            ("y ~ x + I(x)", "y ~ 1 + x"),
+            ("y ~ i(g, x):(i(g, x) + C(g))", "y ~ 1 + C(g):x"),
+            ("y ~ i(g):C(g)", "y ~ 1 + C(g)"),
+            ("y ~ (z - x):I(x)", "y ~ 1 + x:z"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
+        }
+    }
+
+    #[test]
+    fn products_that_lose_a_factor_are_rejected() {
+        for source in [
+            "x:I(x)",
+            "x*I(x)",
+            "x/{x}",
+            "i(g, x):x",
+            "i(g, x):i(h, x)",
+            "x:z:I(x)",
+            "x:(z + I(x))",
+            "sw(x, z):I(x)",
+        ] {
+            let error = parse(&format!("y ~ {source}")).unwrap_err().to_string();
+            assert!(error.contains("use `I(x**2)`"), "{source}: {error}");
         }
     }
 

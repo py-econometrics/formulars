@@ -319,7 +319,7 @@ impl Factor {
         }
     }
 
-    fn is_categorical(&self) -> bool {
+    pub(crate) fn is_categorical(&self) -> bool {
         matches!(
             self.kind,
             FactorKind::Call {
