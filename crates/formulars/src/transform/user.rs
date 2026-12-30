@@ -8,7 +8,6 @@ use crate::parse::can_be_defined;
 use crate::render::render_label;
 use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, PolarsResult, Scalar};
 use serde::{Deserialize, Serialize};
-use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
@@ -20,7 +19,7 @@ pub type UserError = Box<dyn std::error::Error + Send + Sync>;
 ///
 /// Rows with equal arguments must get equal values: `y ~ f(k) | k` leaves out `f(k)`, because the
 /// fixed effect already contains every function of `k`.
-pub trait StatelessTransform: Any + Debug + Send + Sync {
+pub trait StatelessTransform: Debug + Send + Sync {
     fn transform(&self, call: &UserCall) -> Result<UserOutput, UserError>;
 }
 
@@ -29,19 +28,12 @@ pub enum UserTransform {
     Stateless(Arc<dyn StatelessTransform>),
 }
 
-impl UserTransform {
-    /// For getting back the type that implements the trait
-    pub fn as_any(&self) -> &dyn Any {
-        match self {
-            Self::Stateless(transform) => transform.as_ref(),
-        }
-    }
-}
-
-/// Transforms are only equal to themselves
+/// Compares by identity, because Rust can't compare what two functions do
 impl PartialEq for UserTransform {
     fn eq(&self, other: &Self) -> bool {
-        std::ptr::addr_eq(self.as_any(), other.as_any())
+        match (self, other) {
+            (Self::Stateless(left), Self::Stateless(right)) => Arc::ptr_eq(left, right),
+        }
     }
 }
 
