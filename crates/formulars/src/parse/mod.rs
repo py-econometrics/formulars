@@ -46,13 +46,6 @@ const PREFIX_PRECEDENCE: i64 = 30;
 /// The source of a formula, and the functions that it can call besides the built-in ones
 pub(crate) type Input<'i> = Stateful<&'i str, UserFunctions>;
 
-pub(crate) fn parser_input<'i>(source: &'i str, functions: &UserFunctions) -> Input<'i> {
-    Input {
-        input: source,
-        state: functions.clone(),
-    }
-}
-
 #[derive(Debug)]
 enum TransformCallArgument {
     Positional(Arc<Factor>),
@@ -825,7 +818,10 @@ pub fn parse_many<'a>(
             ))),
         )
         .map(|node| node.expand())
-        .parse(parser_input(source, functions))?;
+        .parse(Input {
+            input: source,
+            state: functions.clone(),
+        })?;
 
         for formula in expanded {
             push_unique(&mut formulas, formula);
@@ -850,8 +846,10 @@ pub(crate) fn parse_term<'a>(source: &'a str, role: Role) -> ParseResult<'a, Exp
         Ok(alternatives.remove(0))
     };
 
-    delimited(multispace0, parser, (multispace0, eof))
-        .parse(parser_input(source, &UserFunctions::default()))
+    delimited(multispace0, parser, (multispace0, eof)).parse(Input {
+        input: source,
+        state: UserFunctions::default(),
+    })
 }
 
 /// Builds a call of the transform `name`

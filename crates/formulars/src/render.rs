@@ -1,5 +1,5 @@
 use crate::formula::ComponentKey;
-use crate::parse::{is_identifier, parse_scalar, parser_input};
+use crate::parse::{Input, is_identifier, parse_scalar};
 use crate::transform::ParameterValue;
 use crate::transform::user::UserFunctions;
 use polars::polars_compute::decimal::DecimalFmtBuffer;
@@ -9,7 +9,10 @@ use winnow::Parser;
 pub(crate) fn render_column_name(name: &str) -> String {
     let can_be_bare = is_identifier(name)
         && parse_scalar
-            .parse(parser_input(name, &UserFunctions::default()))
+            .parse(Input {
+                input: name,
+                state: UserFunctions::default(),
+            })
             .is_err();
 
     if can_be_bare {

@@ -1,6 +1,6 @@
 use crate::fit::{Definition, Fit, Mode};
 use crate::model::{BuiltFormulas, FittedFormula, ModelError};
-use crate::parse::{FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult, parser_input};
+use crate::parse::{FORMULA_SEPARATOR, Input, PIPE_SEPARATOR, ParseResult};
 use crate::render::{render_column_name, render_literal};
 use crate::selection::ColumnSelection;
 use crate::transform::user::UserFunctions;
@@ -1154,7 +1154,10 @@ pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
         .context(StrContext::Expected(StrContextValue::Description(
             "exactly one formula",
         )))
-        .parse(parser_input(source, &UserFunctions::default()))
+        .parse(Input {
+            input: source,
+            state: UserFunctions::default(),
+        })
 }
 
 impl FromIterator<Formula> for Formulas {
