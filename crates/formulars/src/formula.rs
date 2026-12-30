@@ -293,6 +293,16 @@ impl Factor {
         }
     }
 
+    /// Whether the columns of a fitted factor have keys
+    fn expands(&self) -> Result<bool, TransformError> {
+        match &self.kind {
+            FactorKind::Literal(_) | FactorKind::Variable(_) => Ok(false),
+            FactorKind::Call { transform, .. } => {
+                Ok(matches!(transform.components()?, Components::Expanded(_)))
+            }
+        }
+    }
+
     pub fn call(&self) -> Option<TransformCall<'_>> {
         match &self.kind {
             FactorKind::Call {
@@ -365,7 +375,8 @@ impl Factor {
                     name: self.render().into(),
                     contributions: vec![FactorContribution {
                         factor: Arc::clone(self),
-                        component: ComponentKey::None.into(),
+                        key: None,
+                        component: Component::default(),
                     }],
                 }]);
             }
@@ -400,11 +411,13 @@ impl Factor {
             .map(|column| column.name.as_str())
             .collect::<Vec<_>>();
         Ok(components
+            .into_vec()
             .into_iter()
-            .map(|component| ColumnMetadata {
-                name: transform.column_name(&names, &component.key),
+            .map(|(key, component)| ColumnMetadata {
+                name: transform.column_name(&names, key.as_ref()),
                 contributions: vec![FactorContribution {
                     factor: Arc::clone(self),
+                    key,
                     component,
                 }],
             })
@@ -430,11 +443,6 @@ impl Factor {
 
                 for argument in arguments {
                     argument.validate()?;
-                    if let FactorKind::Call { transform, .. } = &argument.kind
-                        && transform.expands()
-                    {
-                        return Err(ValidationError::InvalidTransformComposition);
-                    }
                 }
 
                 Ok(())
@@ -464,10 +472,10 @@ impl Factor {
     }
 
     pub fn render(&self) -> String {
-        self.render_with_key(&ComponentKey::None)
+        self.render_with_key(None)
     }
 
-    fn render_with_key(&self, key: &ComponentKey) -> String {
+    fn render_with_key(&self, key: Option<&ComponentKey>) -> String {
         match &self.kind {
             FactorKind::Variable(variable) => render_column_name(&variable.definition().name),
             FactorKind::Literal(value) => render_literal(value),
@@ -1190,9 +1198,40 @@ pub enum ValidationError {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ComponentKey {
-    None,
     Scalar(Scalar),
     Tuple(Vec<ComponentKey>),
+}
+
+/// The columns that a transform returns, and `T` for each of them
+#[derive(Clone, Debug, PartialEq)]
+pub enum Components<T> {
+    /// One column, which is named after the call: `log(x)`
+    Single(T),
+    /// One column for each key, which is part of its name: `poly(x, degree=2)[1]`
+    Expanded(Vec<(ComponentKey, T)>),
+}
+
+impl<T> Components<T> {
+    pub(crate) fn map<U>(self, mut convert: impl FnMut(T) -> U) -> Components<U> {
+        match self {
+            Self::Single(value) => Components::Single(convert(value)),
+            Self::Expanded(values) => {
+                let values = values.into_iter();
+                Components::Expanded(values.map(|(key, value)| (key, convert(value))).collect())
+            }
+        }
+    }
+
+    /// Each column with its key, if it has one
+    pub(crate) fn into_vec(self) -> Vec<(Option<ComponentKey>, T)> {
+        match self {
+            Self::Single(value) => vec![(None, value)],
+            Self::Expanded(values) => {
+                let values = values.into_iter();
+                values.map(|(key, value)| (Some(key), value)).collect()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1204,17 +1243,15 @@ pub(crate) struct ColumnMetadata {
 /// One column of a factor
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
-    pub(crate) key: ComponentKey,
     /// The levels that the column holds. Empty if the factor isn't categorical
     pub(crate) levels: Vec<usize>,
     /// Whether the column is kept, not omitted
     pub(crate) kept: bool,
 }
 
-impl From<ComponentKey> for Component {
-    fn from(key: ComponentKey) -> Self {
+impl Default for Component {
+    fn default() -> Self {
         Self {
-            key,
             levels: Vec::new(),
             kept: true,
         }
@@ -1224,6 +1261,7 @@ impl From<ComponentKey> for Component {
 #[derive(Clone, Debug)]
 pub struct FactorContribution {
     factor: Arc<Factor>,
+    key: Option<ComponentKey>,
     component: Component,
 }
 
@@ -1232,8 +1270,8 @@ impl FactorContribution {
         &self.factor
     }
 
-    pub fn key(&self) -> &ComponentKey {
-        &self.component.key
+    pub fn key(&self) -> Option<&ComponentKey> {
+        self.key.as_ref()
     }
 
     pub(crate) fn levels(&self) -> &[usize] {
@@ -1489,6 +1527,14 @@ fn evaluate_factors(
                     .iter()
                     .map(|argument| lookup_factor(&evaluated, argument))
                     .collect::<Vec<_>>();
+                // Only an interaction can combine the keys of its arguments
+                if !matches!(transform, Transform::Interaction(_)) {
+                    for argument in &arguments {
+                        if argument.fitted.factor.expands()? {
+                            return Err(ValidationError::InvalidTransformComposition.into());
+                        }
+                    }
+                }
                 let inputs = arguments
                     .iter()
                     .map(|argument| &argument.output)

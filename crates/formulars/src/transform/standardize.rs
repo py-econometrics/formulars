@@ -32,10 +32,6 @@ impl TransformDefinition for StandardizeDefinition {
         if self.scale { "scale" } else { "center" }
     }
 
-    fn expands(&self) -> bool {
-        false
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(1)
     }

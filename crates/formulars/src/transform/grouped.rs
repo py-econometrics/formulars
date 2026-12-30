@@ -1,7 +1,7 @@
 use super::input::{PreparedInput, output_column_name, validate_numeric_field};
 use super::{ArgumentCount, ParameterValue, TransformDefinition};
 use crate::render::render_call;
-use crate::{ComponentKey, TransformError};
+use crate::{ComponentKey, Components, TransformError};
 use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, Scalar};
 use std::collections::BTreeMap;
 
@@ -16,10 +16,6 @@ pub(crate) struct GroupedTransform {
 impl TransformDefinition for GroupedTransform {
     fn name(&self) -> &str {
         "G"
-    }
-
-    fn expands(&self) -> bool {
-        true
     }
 
     fn argument_count(&self) -> ArgumentCount {
@@ -73,7 +69,7 @@ impl GroupedTransform {
         Ok((&group[0], loadings))
     }
 
-    pub(crate) fn components(&self) -> Vec<ComponentKey> {
+    pub(crate) fn components(&self) -> Components<()> {
         let group = ComponentKey::Scalar(Scalar::from(PlSmallStr::from_static(Self::GROUP_KEY)));
         let loadings = (1..=self.loadings).map(|position| {
             ComponentKey::Tuple(vec![
@@ -81,7 +77,8 @@ impl GroupedTransform {
                 ComponentKey::Scalar(Scalar::from(position as u64)),
             ])
         });
-        std::iter::once(group).chain(loadings).collect()
+        let keys = std::iter::once(group).chain(loadings);
+        Components::Expanded(keys.map(|key| (key, ())).collect())
     }
 
     pub(crate) fn transform(&self, inputs: &PreparedInput) -> Result<DataFrame, TransformError> {
