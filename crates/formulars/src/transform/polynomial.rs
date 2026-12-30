@@ -3,7 +3,7 @@ use crate::formula::ComponentKey;
 use crate::transform::input::{
     PreparedInput, argument_column_name, output_column_name, validate_numeric_field,
 };
-use crate::transform::{ParameterValue, TransformDefinition, call_name};
+use crate::transform::{ParameterValue, TransformDefinition, render_call};
 use crate::{ArgumentCount, TransformError};
 use polars::prelude::{
     AnyValue, Column, DataFrame, DataType, Expr, Float64Chunked, IntoColumn, IntoLazy, NULL,
@@ -83,11 +83,11 @@ impl TransformDefinition for PolynomialDefinition {
         ])
     }
 
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
         let degree = format!("{}={}", Self::DEGREE_PARAMETER, self.degree);
         let raw = format!("{}={}", Self::RAW_PARAMETER, self.raw);
 
-        call_name(
+        render_call(
             self.name(),
             arguments
                 .iter()

@@ -159,7 +159,7 @@ impl TransformDefinition for InteractionDefinition {
         "interaction"
     }
 
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
         arguments.join(":").into()
     }
 

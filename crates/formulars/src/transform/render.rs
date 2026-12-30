@@ -11,7 +11,7 @@ pub(super) fn render_scalar(scalar: &Scalar) -> String {
     }
 }
 
-/// Renders `scalar` as in the source of a formula, where text is quoted
+/// Renders `scalar` as a literal in a formula: `'a'` for text, `2` for a number
 pub(super) fn render_literal(scalar: &Scalar) -> String {
     match scalar.value().get_str() {
         Some(text) => quoted(text),
@@ -19,14 +19,14 @@ pub(super) fn render_literal(scalar: &Scalar) -> String {
     }
 }
 
-/// Quotes `text` with the quotes that it does not contain
+/// Uses double quotes if `text` contains a single quote
 fn quoted(text: &str) -> String {
     let quote = if text.contains('\'') { '"' } else { '\'' };
     format!("{quote}{text}{quote}")
 }
 
-/// Renders `value` as in the source of a formula
-pub(super) fn render_parameter(value: &ParameterValue) -> String {
+/// Renders `value` the way it is written in a formula, for example `['a', 'b']`
+pub(super) fn render_parameter_value(value: &ParameterValue) -> String {
     match value {
         ParameterValue::Scalar(value) => render_literal(value),
         ParameterValue::List(values) => {
@@ -36,7 +36,7 @@ pub(super) fn render_parameter(value: &ParameterValue) -> String {
         ParameterValue::Map(entries) => {
             let entries = entries.iter();
             let entries = entries
-                .map(|(name, value)| format!("{}: {}", quoted(name), render_parameter(value)))
+                .map(|(name, value)| format!("{}: {}", quoted(name), render_parameter_value(value)))
                 .collect::<Vec<_>>();
             format!("{{{}}}", entries.join(", "))
         }

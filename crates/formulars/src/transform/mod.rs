@@ -29,14 +29,14 @@ use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey};
 pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
-use crate::transform::render::render_parameter;
+use crate::transform::render::render_parameter_value;
 use crate::transform::state::ExportState;
 use polars::error::PolarsError;
 use polars::prelude::{Column, DataFrame, IntoColumn, PlSmallStr, Scalar};
 use polars_arrow::bitmap::Bitmap;
 use rmp_serde::{decode, encode};
 
-fn call_name<'a>(name: &str, arguments: impl IntoIterator<Item = &'a str>) -> PlSmallStr {
+fn render_call<'a>(name: &str, arguments: impl IntoIterator<Item = &'a str>) -> PlSmallStr {
     let arguments = arguments.into_iter().collect::<Vec<_>>().join(", ");
     format!("{name}({arguments})").into()
 }
@@ -136,18 +136,18 @@ pub(crate) enum Transform {
 pub(crate) trait TransformDefinition {
     fn name(&self) -> &str;
 
-    /// The keywords are sorted by name
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
-        let keywords = self.parameters().into_iter();
-        let keywords = keywords
-            .map(|(name, value)| format!("{name}={}", render_parameter(&value)))
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
+        let keywords = self
+            .parameters()
+            .iter()
+            .map(|(name, value)| format!("{name}={}", render_parameter_value(value)))
             .collect::<Vec<_>>();
         let keywords = keywords.iter().map(String::as_str);
-        call_name(self.name(), arguments.iter().copied().chain(keywords))
+        render_call(self.name(), arguments.iter().copied().chain(keywords))
     }
 
     fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
-        let call = self.call_name(arguments);
+        let call = self.render(arguments);
         match key {
             ComponentKey::None => call,
             key => format!("{call}[{}]", self.render_key(key)).into(),
