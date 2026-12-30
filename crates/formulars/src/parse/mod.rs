@@ -7,7 +7,7 @@ use crate::formula::{Expression, FactorKind, Term, VariableDefinition, VaryingSl
 use crate::formula::{Factor, Formula, Formulas, push_unique};
 use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
-use crate::transform::user::UserFunctions;
+use crate::transform::user::{UserFunction, UserFunctions};
 use crate::transform::{
     CategoricalDefinition, ExpressionTransform, ParameterValue, PolynomialDefinition,
     StandardizeDefinition, Transform, UserDefinition,
@@ -316,11 +316,13 @@ fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
 
 fn parse_transform_call(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let name = terminated(take_while(1.., is_identifier_character), '(').parse_next(cursor)?;
-
-    let functions = cursor.state.clone();
+    let function = cursor.state.get(name).cloned();
     cut_err(parse_transform_arguments.try_map(|arguments| {
         let (positional, keywords) = split_arguments(arguments)?;
-        build_call(name, positional, keywords, &functions)
+        match &function {
+            Some(function) => Ok(build_user_call(name, function, positional, keywords)),
+            None => build_call(name, positional, keywords),
+        }
     }))
     .parse_next(cursor)
 }
@@ -855,7 +857,6 @@ fn build_call(
     name: &str,
     mut arguments: Vec<Arc<Factor>>,
     mut keywords: Keywords,
-    functions: &UserFunctions,
 ) -> Result<Factor, TransformCallError> {
     let transform = match name {
         "log" => Transform::Expression(ExpressionTransform::LOG),
@@ -908,24 +909,28 @@ fn build_call(
                 "`i` can only be used as a term",
             ));
         }
-        _ => {
-            let Some(function) = functions.get(name) else {
-                return Err(TransformCallError::UnknownTransform(name.to_owned()));
-            };
-            let arguments = arguments.iter();
-            Transform::User(Fit::Unfitted(UserDefinition {
-                name: name.to_owned(),
-                function: function.clone(),
-                literals: arguments
-                    .map(|argument| argument.literal().cloned())
-                    .collect(),
-                keywords: std::mem::take(&mut keywords.mapping),
-            }))
-        }
+        _ => return Err(TransformCallError::UnknownTransform(name.to_owned())),
     };
     keywords.reject_unexpected(name)?;
 
     Ok(Factor::from_call(transform, arguments))
+}
+
+/// Builds a call of the user-defined `function`
+fn build_user_call(
+    name: &str,
+    function: &UserFunction,
+    arguments: Vec<Arc<Factor>>,
+    keywords: Keywords,
+) -> Factor {
+    let literals = arguments.iter().map(|argument| argument.literal().cloned());
+    let definition = UserDefinition {
+        name: name.to_owned(),
+        function: function.clone(),
+        literals: literals.collect(),
+        keywords: keywords.mapping,
+    };
+    Factor::from_call(Transform::User(Fit::Unfitted(definition)), arguments)
 }
 
 /// Whether `name` is unknown, but valid as the name of a function
@@ -1040,7 +1045,7 @@ fn categorical(
         parameters.insert(name, value)?;
     }
 
-    build_call("C", inputs, parameters, &UserFunctions::default())
+    build_call("C", inputs, parameters)
 }
 
 #[derive(Default)]
@@ -1076,7 +1081,6 @@ impl Keywords {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::UserFunction;
     use crate::transform::user::tests::{Function, with_double};
 
     /// The formulas that `source` stands for, as text
