@@ -16,7 +16,6 @@ pub use model::{
 pub use parse::{parse, parse_many};
 pub use selection::ColumnSelection;
 pub use transform::user::{
-    StatelessTransform, UserArgument, UserCall, UserError, UserOutput, UserTransform,
-    UserTransforms,
+    StatelessTransform, UserArgument, UserCall, UserError, UserTransform, UserTransforms,
 };
 pub use transform::{ArgumentCount, ParameterValue, StateValue, TransformError, TransformState};

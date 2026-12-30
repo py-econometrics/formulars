@@ -2,11 +2,11 @@
 
 use super::input::{PreparedInput, validate_numeric_field};
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
+use crate::Components;
 use crate::fit::Definition;
 use crate::parse::can_be_defined;
 use crate::render::render_label;
-use crate::{ComponentKey, Components};
-use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, PolarsResult, Scalar};
+use polars::prelude::{Column, DataFrame, DataType, PolarsResult, Scalar};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -20,7 +20,7 @@ pub type UserError = Box<dyn std::error::Error + Send + Sync>;
 /// Rows with equal arguments must get equal values: `y ~ f(k) | k` leaves out `f(k)`, because the
 /// fixed effect already contains every function of `k`.
 pub trait StatelessTransform: Debug + Send + Sync {
-    fn transform(&self, call: &UserCall) -> Result<UserOutput, UserError>;
+    fn transform(&self, call: &UserCall) -> Result<Components<Column>, UserError>;
 }
 
 #[derive(Clone, Debug)]
@@ -46,12 +46,6 @@ pub struct UserCall {
 pub enum UserArgument {
     Input(Column),
     Literal(Scalar),
-}
-
-/// One value per row, or several columns with names
-pub enum UserOutput {
-    Column(Column),
-    Columns(DataFrame),
 }
 
 /// Transforms that formulas can call besides the built-in ones
@@ -107,29 +101,27 @@ impl UserDefinition {
         })
     }
 
-    /// Separates the names of the output columns from the columns, which must be numeric
+    /// Separates the output columns, which must be numeric, from their keys
     fn output(
         &self,
-        output: Result<UserOutput, UserError>,
+        output: Result<Components<Column>, UserError>,
         height: usize,
     ) -> Result<(UserState, DataFrame), TransformError> {
-        let (names, frame) = match output.map_err(TransformError::User)? {
-            UserOutput::Column(column) => {
-                let column = column.with_name(self.name.as_str().into());
-                (None, column.into_frame())
-            }
-            UserOutput::Columns(frame) => (Some(frame.get_column_names_owned()), frame),
-        };
-        let columns = frame.columns().iter().map(|column| {
+        let output = output.map_err(TransformError::User)?;
+        let columns = output.clone().into_vec().into_iter().map(|(key, column)| {
             let column = match column.dtype() {
                 DataType::Boolean => column.cast(&DataType::Float64)?,
-                _ => column.clone(),
+                _ => column,
             };
             validate_numeric_field(&column.field())?;
-            Ok(column)
+            // A `DataFrame` rejects equal names, and with them equal keys
+            Ok(column.with_name(self.column_name(&[], key.as_ref())))
         });
         let columns = columns.collect::<Result<_, TransformError>>()?;
-        Ok((UserState { names }, DataFrame::new(height, columns)?))
+        let state = UserState {
+            components: output.map(|_| ()),
+        };
+        Ok((state, DataFrame::new(height, columns)?))
     }
 }
 
@@ -156,18 +148,8 @@ impl TransformDefinition for UserDefinition {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct UserState {
-    /// The names of the output columns. `None` for a single column without a name
-    names: Option<Vec<PlSmallStr>>,
-}
-
-impl UserState {
-    pub(crate) fn components(&self) -> Components<()> {
-        let key = |name: &PlSmallStr| ComponentKey::Scalar(Scalar::from(name.clone()));
-        match &self.names {
-            Some(names) => Components::Expanded(names.iter().map(|name| (key(name), ())).collect()),
-            None => Components::Single(()),
-        }
-    }
+    /// The keys of the output columns
+    pub(super) components: Components<()>,
 }
 
 impl Definition<UserState> for UserDefinition {
@@ -184,7 +166,7 @@ impl Definition<UserState> for UserDefinition {
         input: &PreparedInput,
     ) -> Result<DataFrame, TransformError> {
         let (current, output) = self.fit_transform(input)?;
-        if current.names != state.names {
+        if current.components != state.components {
             let message = "returned other columns than when it was fitted";
             return Err(TransformError::User(message.into()));
         }
@@ -204,16 +186,17 @@ impl Definition<UserState> for UserDefinition {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ComponentKey;
     use crate::{BuiltFormulas, ColumnSelection, ModelError};
     use polars::prelude::{Categories, ChunkCompareEq, ChunkCompareIneq, IntoColumn, df};
 
-    type Call = fn(&UserCall) -> Result<UserOutput, UserError>;
+    type Call = fn(&UserCall) -> Result<Components<Column>, UserError>;
 
     #[derive(Debug)]
     pub(crate) struct Closure(pub(crate) Call);
 
     impl StatelessTransform for Closure {
-        fn transform(&self, call: &UserCall) -> Result<UserOutput, UserError> {
+        fn transform(&self, call: &UserCall) -> Result<Components<Column>, UserError> {
             (self.0)(call)
         }
     }
@@ -274,18 +257,24 @@ pub(crate) mod tests {
             assert_eq!([first, last], [&Scalar::from(3_i64), &Scalar::from(1_i64)]);
             let by = ParameterValue::Scalar(Scalar::from(2_i64));
             assert_eq!(call.keywords, BTreeMap::from([("by".to_owned(), by)]));
-            Ok(UserOutput::Column(x.clone()))
+            Ok(Components::Single(x.clone()))
         };
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let columns = columns("f(3, x, 1, by=2)", transform, &data, &data).unwrap();
         assert_same(&columns, df!("f(3, x, 1, by=2)" => [1.0, 2.0]));
     }
 
-    pub(crate) fn with_double(call: &UserCall) -> Result<UserOutput, UserError> {
+    fn expanded(columns: DataFrame) -> Components<Column> {
+        let columns = columns.into_columns().into_iter();
+        let key = |column: &Column| ComponentKey::Scalar(Scalar::from(column.name().clone()));
+        Components::Expanded(columns.map(|column| (key(&column), column)).collect())
+    }
+
+    pub(crate) fn with_double(call: &UserCall) -> Result<Components<Column>, UserError> {
         let x = input(call);
         let columns = vec![x.clone(), (x * 2.0).with_name("`x` doubled".into())];
         let columns = DataFrame::new(x.len(), columns);
-        Ok(UserOutput::Columns(columns.unwrap()))
+        Ok(expanded(columns.unwrap()))
     }
 
     #[test]
@@ -303,7 +292,7 @@ pub(crate) mod tests {
             let x = input(call);
             let name = format!("rows_{}", x.len());
             let column = x.clone().with_name(name.into());
-            Ok(UserOutput::Columns(column.into_frame()))
+            Ok(expanded(column.into_frame()))
         };
         let result = |new| columns("f(x)", named_by_height, &training, new);
         assert!(result(&training).is_ok());
@@ -315,8 +304,8 @@ pub(crate) mod tests {
     #[test]
     fn outputs_must_be_one_number_per_row() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
-        let shorter: Call = |call| Ok(UserOutput::Column(input(call).head(Some(1))));
-        let text: Call = |_| Ok(UserOutput::Column(Column::new("".into(), ["a", "b"])));
+        let shorter: Call = |call| Ok(Components::Single(input(call).head(Some(1))));
+        let text: Call = |_| Ok(Components::Single(Column::new("".into(), ["a", "b"])));
         for (transform, expected) in [
             (shorter, "(1) does not match DataFrame height (2)"),
             (text, "expected a primitive numeric dtype, received str"),
@@ -341,7 +330,7 @@ pub(crate) mod tests {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let transform = |call: &UserCall| {
             let above_one = input(call).f64().unwrap().gt(1.0);
-            Ok(UserOutput::Column(above_one.into_column()))
+            Ok(Components::Single(above_one.into_column()))
         };
         let columns = columns("f(x)", transform, &data, &data).unwrap();
         assert_same(&columns, df!("f(x)" => [0.0, 1.0]));
@@ -353,7 +342,7 @@ pub(crate) mod tests {
         let remove_zeros = |call: &UserCall| {
             let x = input(call).f64().unwrap().iter();
             let x = x.map(|x| x.filter(|x| *x != 0.0)).collect::<Vec<_>>();
-            Ok(UserOutput::Column(Column::new("".into(), x)))
+            Ok(Components::Single(Column::new("".into(), x)))
         };
         let columns = columns("f(x) + center(z)", remove_zeros, &data, &data).unwrap();
         // The mean of `z` is learned without the second row
@@ -371,7 +360,7 @@ pub(crate) mod tests {
         let data = firm.into_frame();
         let is_a = |call: &UserCall| {
             let is_a = input(call).str().unwrap().equal("a");
-            Ok(UserOutput::Column(is_a.into_column()))
+            Ok(Components::Single(is_a.into_column()))
         };
         let columns = columns("f(firm)", is_a, &data, &data).unwrap();
         assert_same(&columns, df!("f(firm)" => [1.0, 0.0]));

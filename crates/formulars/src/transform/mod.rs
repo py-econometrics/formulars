@@ -354,7 +354,7 @@ impl Transform {
                 integer.fitted_state()?;
                 Components::Single(())
             }
-            Self::User(user) => user.fitted_state()?.components(),
+            Self::User(user) => user.fitted_state()?.components.clone(),
             Self::Expression(_) => Components::Single(()),
             Self::G(grouped) => grouped.components(),
             Self::Interaction(_) => unreachable!(

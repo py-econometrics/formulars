@@ -1198,14 +1198,14 @@ pub enum ValidationError {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ComponentKey {
     Scalar(Scalar),
     Tuple(Vec<ComponentKey>),
 }
 
 /// The columns that a transform returns, and `T` for each of them
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Components<T> {
     /// One column, which is named after the call: `log(x)`
     Single(T),
