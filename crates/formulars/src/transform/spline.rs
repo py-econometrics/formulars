@@ -101,6 +101,8 @@ impl SplineDefinition {
         let minimum = degree + usize::from(include_intercept);
         let (df, knots) = match (df, knots) {
             (df, None) => (count(Self::DF_PARAMETER, df)?.unwrap_or(minimum), None),
+            // An empty list is the default, so that both spellings are one term
+            (None, Some(ParameterValue::List(knots))) if knots.is_empty() => (minimum, None),
             (None, Some(ParameterValue::List(knots))) => {
                 let mut knots = knots
                     .into_iter()
@@ -171,6 +173,12 @@ fn count(name: &str, value: Option<ParameterValue>) -> Result<Option<usize>, Tra
 
 fn number(name: &str, value: &ParameterValue) -> Result<f64, TransformError> {
     match scalar(value) {
+        // Not back to `i64`, which would turn 2^63 into `i64::MAX`
+        Some(AnyValue::Int64(value)) if value as f64 as i128 != i128::from(value) => {
+            Err(TransformError::InvalidParameter(format!(
+                "`{name}` cannot be {value}, which has no exact floating-point value"
+            )))
+        }
         Some(AnyValue::Int64(value)) => Ok(value as f64),
         Some(AnyValue::Float64(value)) => Ok(value),
         _ => Err(TransformError::InvalidParameter(format!(
@@ -344,6 +352,15 @@ impl Definition<SplineState> for SplineDefinition {
         }
         knots.extend(given);
         knots.resize(knots.len() + self.degree + 1, upper);
+        // The basis divides by the distances between the knots
+        let mut widths = knots.windows(2).map(|pair| pair[1] - pair[0]);
+        if (upper - lower).is_infinite()
+            || widths.any(|width| width > 0.0 && width.recip().is_infinite())
+        {
+            return Err(TransformError::NumericalError(
+                "the knots are too far apart or too close together".into(),
+            ));
+        }
         Ok(SplineState { knots })
     }
 
@@ -468,6 +485,8 @@ mod tests {
     fn given_knots_replace_the_quantiles() {
         let training = [0.0, 1.0, 2.0, 8.0];
         assert_row("bs(x, knots=[4], degree=1)", &training, 1.0, &[0.25, 0.0]);
+        let source = "bs(x, knots=[4], degree=1, include_intercept=true)";
+        assert_row(source, &training, 1.0, &[0.75, 0.25, 0.0]);
         // As in R, knots on the upper bound move the largest value to another column
         let source = "bs(x, knots=[8, 8], degree=1)";
         assert_row(source, &training, 8.0, &[0.0, 1.0, 0.0]);
@@ -548,5 +567,18 @@ mod tests {
         let source = "bs(x, 4, lower_bound=5, upper_bound=6, extrapolation='clip')";
         let error = columns(source, &data, &data).unwrap_err().to_string();
         assert!(error.contains("no values between 5 and 6"), "{error}");
+    }
+
+    #[test]
+    fn fit_rejects_knots_with_unusable_distances() {
+        // The last case has a usable range, but not next to its inner knot
+        for (source, values) in [
+            ("bs(x)", [-1e308, 0.0, 1e308]),
+            ("bs(x)", [0.0, 5e-311, 1e-310]),
+            ("bs(x, 4)", [0.0, 5e-311, 1.0]),
+        ] {
+            let data = data(&values);
+            assert!(columns(source, &data, &data).is_err(), "{values:?}");
+        }
     }
 }

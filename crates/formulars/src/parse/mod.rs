@@ -1434,6 +1434,10 @@ mod tests {
                 "degree=3, include_intercept=False, knots=[2.123456789, 5.0]",
             ),
             (
+                "bs(x, knots=[]) + bs(x)",
+                "degree=3, df=3, include_intercept=False",
+            ),
+            (
                 "bs(x, lower_bound=-1.5, upper_bound=5)",
                 "degree=3, df=3, include_intercept=False, lower_bound=-1.5, upper_bound=5.0",
             ),
@@ -1457,6 +1461,8 @@ mod tests {
             "bs(x, 5, knots=[1])",
             "bs(x, knots=1)",
             "bs(x, knots=['a'])",
+            "bs(x, knots=[9007199254740993])",
+            "bs(x, knots=[9223372036854775807])",
             "bs(x, lower_bound='a')",
             "bs(x, extrapolation='no')",
             "bs(x, unknown=1)",

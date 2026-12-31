@@ -2051,6 +2051,7 @@ mod tests {
         let data = polars::df!("x" => [1.0, 2.0], "z" => [2.0, 1.0], "g" => ["a", "b"]).unwrap();
         for source in [
             "0 ~ log(C(g))",
+            "0 ~ log(bs(x, degree=1))",
             "0 ~ exp(sub(x, poly(z)))",
             "0 ~ x + [z ~ log(C(g))]",
             "0 ~ x | g[poly(z)]",
