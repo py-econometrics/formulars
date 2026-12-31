@@ -116,3 +116,20 @@ def test_columns_of_an_absent_role_raise_key_error(data):
 def test_frame_without_columns_keeps_its_height(data):
     model = formulars.parse("y ~ x").fit(data)[0]
     assert model.select_terms("x - x", Role.Independent).design().height == 3
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("x + log(x) + poly(x, 1)", [{}, {}, {}]),
+        ("C(g)", [{"g": "a"}, {"g": "b"}, {"g": "c"}]),
+        ("g:x", [{"g": "a"}, {"g": "b"}, {"g": "c"}]),
+        ("i(x, ref=2) + x", [{"x": 3.0}, {"x": 4.0}, {}]),
+        ("C(g, keep='a'):C(x, keep=2)", [{"g": "a", "x": 2.0}]),
+        ("C(g, bin={'low': ['a', 'b']})", [{"g": "low"}, {"g": "c"}]),
+    ],
+)
+def test_columns_expose_their_levels(data, source, expected):
+    model = formulars.parse(f"0 + {source}").fit(data, full_rank=False)[0]
+    columns = model.fitted.columns(Role.Independent)
+    assert [column.levels for column in columns] == expected

@@ -861,6 +861,23 @@ impl FormulaColumn {
     fn contributions<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, self.contributions.iter().cloned())
     }
+
+    /// The level of each categorical variable that the column belongs to
+    #[getter]
+    fn levels<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let levels = PyDict::new(py);
+        for contribution in &self.contributions {
+            let Some(call) = contribution.inner.factor().call() else {
+                continue;
+            };
+            if call.name() == "C"
+                && let Some(variable) = call.inputs().next()
+            {
+                levels.set_item(variable.render(), contribution.key(py)?)?;
+            }
+        }
+        Ok(levels)
+    }
 }
 
 #[pyclass(frozen, skip_from_py_object, module = "formulars")]
