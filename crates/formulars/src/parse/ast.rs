@@ -83,7 +83,7 @@ pub(super) enum StepwiseOperator {
     Mvsw,
 }
 
-/// A term and whether it was written as `I(...)` or `{...}`, because `I(x)` parses to `x`
+/// A term and whether it was written as `I(...)`, because `I(x)` parses to `x`
 #[derive(PartialEq)]
 pub(super) struct WrittenTerm {
     pub(super) term: Term,
