@@ -1138,9 +1138,11 @@ impl std::fmt::Display for Formula {
         }
         write!(f, "{}", independent.render())?;
 
+        // The intercept of a fixed effect already replaces the formula's intercept
+        let replaced = self.expressions[&Role::FixedEffect].has_fixed_effect_intercept();
         if independent.is_empty() {
-            write!(f, "-1")?;
-        } else if !independent.has_intercept() {
+            write!(f, "{}", if replaced { "1" } else { "-1" })?;
+        } else if !independent.has_intercept() && !replaced {
             write!(f, " - 1")?;
         }
 
@@ -2029,6 +2031,8 @@ mod tests {
             "y ~ C(x, omit=\"it's\", bin={\"b's\": [\"a\", 'say \"a\"'], 'c': 'c'})",
             "y ~ poly(x) + poly(x, 2) + poly(x, 2, raw=true)",
             "y ~ sw(x, z) | firm:year + `firm name`[[x]]",
+            "y ~ sw0(x) - 1 | sw(f, f[z], f[[z]], f[z] + g[[z]])",
+            "y ~ sw0([a ~ z - 1], [a ~ 0 | f]) - 1 | sw(g, g[[z]])",
             "y ~ x - 1 + [a ~ z - 1]",
             "y ~ [a ~ 0] - 1",
             "0 ~ x + [0 ~ z]",
