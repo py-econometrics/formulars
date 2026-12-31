@@ -95,7 +95,10 @@ impl Definition<VariableState> for VariableDefinition {
     }
 
     fn transform(&self, state: &VariableState, input: &Column) -> Result<Column, TransformError> {
-        if input.dtype() != &state.dtype {
+        // Numbers of another type have the same meaning. Encoders compare them by value
+        let are_numbers =
+            input.dtype().is_primitive_numeric() && state.dtype.is_primitive_numeric();
+        if input.dtype() != &state.dtype && !are_numbers {
             return Err(TransformError::InputTypeMismatch {
                 name: input.name().clone(),
                 expected: state.dtype.to_string(),
@@ -2389,6 +2392,65 @@ mod tests {
     }
 
     #[test]
+    fn transforming_accepts_numbers_of_any_type() {
+        let training = polars::df!("x" => [1, 2, 3, 2], "z" => [1.0, 2.0, 3.0, 4.0]).unwrap();
+        let x = Column::new("x".into(), [Some(2.0), Some(1.5), None, Some(1e30)]);
+        let z = Column::new("z".into(), [2_i32, 1, 3, 4]);
+        let input = DataFrame::new(4, vec![x, z]).unwrap();
+        for (source, name, expected) in [
+            ("x", "x", [Some(2.0), Some(1.5), None, Some(1e30)]),
+            (
+                "log(z)",
+                "log(z)",
+                [2.0_f64, 1.0, 3.0, 4.0].map(|z| Some(z.ln())),
+            ),
+            ("center(z)", "center(z)", [-0.5, -1.5, 0.5, 1.5].map(Some)),
+            ("x:z", "x:z", [Some(4.0), Some(1.5), None, Some(4e30)]),
+        ] {
+            let model = fit(&format!("0 ~ {source}"), &training);
+            let transformed = model.transform(&input).unwrap();
+            let column = design(&transformed).column(name).unwrap().clone();
+            let column = column.cast(&DataType::Float64).unwrap();
+            assert_eq!(column.f64().unwrap().to_vec(), expected, "{source}");
+        }
+        // Levels are compared by value
+        let model = fit("0 ~ C(x) + C(z) | x + x:z", &training);
+        let transformed = model.transform(&input).unwrap();
+        let codes = |effect: BuiltFixedEffect| effect.codes().u32().unwrap().to_vec();
+        let codes = transformed.fixed_effects().map(codes).collect::<Vec<_>>();
+        assert_eq!(
+            codes,
+            [[Some(1), None, None, None], [Some(1), None, None, None]]
+        );
+        let valid = transformed.is_valid();
+        assert_eq!(
+            valid.iter().map(Option::unwrap).collect::<Vec<_>>(),
+            [true, false, false, false]
+        );
+    }
+
+    #[test]
+    fn levels_of_many_numbers_are_compared_by_value() {
+        // More than 8 levels are joined instead of compared one by one
+        let training = polars::df!("x" => (0..20).collect::<Vec<i64>>()).unwrap();
+        let input = polars::df!("x" => [19.0, 0.5, f64::NAN, -1.0]).unwrap();
+        let model = fit("0 ~ C(x, keep=19) - 1", &training)
+            .transform(&input)
+            .unwrap();
+        let column = design(&model).columns()[0].clone();
+        assert_eq!(
+            column.bool().unwrap().iter().collect::<Vec<_>>(),
+            [Some(true), None, None, None]
+        );
+
+        let training = polars::df!("x" => [0.1_f32, 0.2]).unwrap();
+        let input = polars::df!("x" => [0.2_f64]).unwrap();
+        let model = fit("0 ~ 0 | x", &training).transform(&input).unwrap();
+        let effect = model.fixed_effects().next().unwrap();
+        assert_eq!(effect.codes().u32().unwrap().to_vec(), [Some(1)]);
+    }
+
+    #[test]
     fn transforming_rejects_another_dtype() {
         let [first, second] = [(); 2].map(|_| {
             DataType::from_categories(Categories::random("test".into(), CategoricalPhysical::U32))
@@ -2397,9 +2459,10 @@ mod tests {
             .map(|levels| DataType::from_frozen_categories(FrozenCategories::new(levels).unwrap()));
         let x = Column::new("x".into(), ["1", "2"]);
         for (source, fitted, changed) in [
-            ("x", DataType::Int32, DataType::Int64),
-            ("log(x)", DataType::Int32, DataType::Float64),
-            ("C(x)", DataType::Int32, DataType::Int64),
+            ("x", DataType::Int32, DataType::String),
+            ("log(x)", DataType::Float64, DataType::String),
+            ("C(x)", DataType::Int32, DataType::String),
+            ("C(x)", DataType::String, DataType::Int32),
             ("C(x)", DataType::String, first.clone()),
             ("C(x)", first, second),
             ("C(x)", forwards, backwards),

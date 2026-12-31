@@ -3,9 +3,9 @@ use super::{ArgumentCount, StateValue, TransformDefinition, TransformError};
 use crate::TransformState;
 use crate::fit::Definition;
 
-use crate::transform::codes::{map_codes, tuple_codes};
+use crate::transform::codes::{convert_numbers, map_codes, tuple_codes};
 use crate::transform::state::ExportState;
-use polars::prelude::{DataFrame, Field, PlSmallStr};
+use polars::prelude::{DataFrame, Field, PlSmallStr, PolarsResult};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,7 +72,13 @@ impl Definition<IntegerEncodingState> for IntegerEncodingDefinition {
         if actual != expected {
             return Err(TransformError::InputNamesMismatch { expected, actual });
         }
-        let codes = map_codes(&inputs.frame, &state.mapping)?;
+        let columns = inputs.frame.columns().iter().map(|column| {
+            let levels = state.mapping.column(column.name())?;
+            convert_numbers(column, levels.dtype())
+        });
+        let columns = columns.collect::<PolarsResult<_>>()?;
+        let frame = DataFrame::new(inputs.frame.height(), columns)?;
+        let codes = map_codes(&frame, &state.mapping)?;
         Ok(codes.with_name(output_column_name(0)).into_frame())
     }
 }

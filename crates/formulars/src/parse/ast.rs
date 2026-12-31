@@ -284,11 +284,15 @@ impl Layer for SingleSimpleFormula {
 /// A single term, such as `x`, `log(x)` or `x:z`
 pub(super) enum SingleTerm {}
 impl Layer for SingleTerm {
-    type Atom = crate::Term;
+    type Atom = WrittenTerm;
     type Operators = TermOperations;
     type Inner = Forbidden;
     type Annotation = Forbidden;
     type Stepwise = Forbidden;
+
+    fn written_term(atom: &WrittenTerm) -> Option<&WrittenTerm> {
+        Some(atom)
+    }
 }
 
 /// Grouping of bare variables
