@@ -1,6 +1,6 @@
 """Type declarations for the native extension."""
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any, ClassVar, Self, TypeAlias
 
 import polars
@@ -22,7 +22,7 @@ class Formula:
     def __new__(
         cls,
         formula: str,
-        transforms: Mapping[str, UserTransform] | None = None,
+        transforms: dict[str, UserTransform] | None = None,
     ) -> Self: ...
     def fit(
         self, data: polars.DataFrame, *, full_rank: bool = True
@@ -37,7 +37,7 @@ class Formulas:
     def __new__(
         cls,
         formulas: Sequence[str],
-        transforms: Mapping[str, UserTransform] | None = None,
+        transforms: dict[str, UserTransform] | None = None,
     ) -> Self: ...
     def __len__(self) -> int: ...
     def __getitem__(self, index: int | str) -> Formula: ...
@@ -144,7 +144,8 @@ class TransformCall:
     def state(self) -> TransformState | None: ...
 
 class TransformState:
-    # `Any`, because the type depends on the name
+    def __new__(cls, **values: Any) -> Self: ...
+    def keys(self) -> tuple[str, ...]: ...
     def __getitem__(self, name: str) -> Any: ...
     def __iter__(self) -> Iterator[str]: ...
     def __len__(self) -> int: ...

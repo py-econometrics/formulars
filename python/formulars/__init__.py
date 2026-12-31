@@ -1,5 +1,7 @@
-from collections.abc import Callable, Mapping, Sequence
-from typing import TypeAlias
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from inspect import ismethod
+from typing import Concatenate, TypeAlias
 
 import polars
 
@@ -21,7 +23,6 @@ from ._formulars import (
     TransformCall,
     TransformState,
 )
-from ._transforms import StatefulTransform
 
 __all__ = [
     "BuiltFixedEffect",
@@ -38,21 +39,39 @@ __all__ = [
     "Formulas",
     "Role",
     "StatefulTransform",
+    "StatelessTransform",
     "Term",
     "TransformCall",
+    "TransformOutput",
     "TransformState",
     "UserTransform",
     "parse",
 ]
 
-UserTransform: TypeAlias = (
-    Callable[..., polars.Series | polars.DataFrame] | StatefulTransform
-)
+
+TransformOutput: TypeAlias = polars.Series | polars.DataFrame
+StatelessTransform: TypeAlias = Callable[..., TransformOutput]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class StatefulTransform:
+    fit: Callable[..., TransformState]
+    transform: Callable[Concatenate[TransformState, ...], TransformOutput]
+
+    def __post_init__(self) -> None:
+        # A method could keep values on its object instead of in the state
+        if ismethod(self.fit) or ismethod(self.transform):
+            raise TypeError(
+                "`fit` and `transform` must be functions, received a method"
+            )
+
+
+UserTransform: TypeAlias = StatelessTransform | StatefulTransform
 
 
 def parse(
     formulas: str | Sequence[str],
-    transforms: Mapping[str, UserTransform] | None = None,
+    transforms: dict[str, UserTransform] | None = None,
 ) -> Formulas:
     if isinstance(formulas, str):
         formulas = [formulas]

@@ -1,4 +1,5 @@
 import datetime
+import functools
 import pickle
 
 import polars
@@ -6,7 +7,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import formulars
-from formulars import Role
+from formulars import Role, StatefulTransform, TransformState
 
 
 @pytest.fixture
@@ -59,7 +60,7 @@ def test_functions_cannot_change_the_data(data):
         (
             {"f": 2},
             TypeError,
-            "expected a function or a stateful transform, received int",
+            "expected a function or a StatefulTransform as `f`, received int",
         ),
         ({"log": abs}, ValueError, "`log` is built in"),
     ],
@@ -97,26 +98,29 @@ def test_formulas_with_functions_can_be_pickled(data):
         assert_frame_equal(restored.design(), models[0].design())
 
 
-class Winsorize:
-    def fit(self, x, p=0.5):
-        return {"lower": x.min(), "upper": x.quantile(p, interpolation="nearest")}
-
-    def transform(self, state, x, p=0.5):
-        return x.clip(state["lower"], state["upper"])
+def learn_bounds(x, p=0.5):
+    upper = x.quantile(p, interpolation="nearest")
+    return TransformState(lower_bound=x.min(), upper_bound=upper)
 
 
-# Only transforms of a module can be pickled
-class Returns:
-    """Learns `state` whatever the data is"""
+def clip(state, x, **_):
+    return x.clip(**state)
 
-    def __init__(self, state):
-        self.state = state
 
-    def fit(self, x):
-        return self.state
+# Only functions of a module can be pickled
+def return_state(values, x):
+    return TransformState(**values)
 
-    def transform(self, state, x):
-        return x
+
+def ignore_state(state, x):
+    return x
+
+
+def learn(values):
+    """Learns `values` whatever the data is"""
+    return StatefulTransform(
+        fit=functools.partial(return_state, values), transform=ignore_state
+    )
 
 
 def fit(source, transform, data):
@@ -126,22 +130,24 @@ def fit(source, transform, data):
 
 def state(formula):
     (term,) = formula.terms(Role.Independent)
-    learned = term.factors[0].call.state
-    return {name: learned[name] for name in learned}
+    return dict(term.factors[0].call.state)
 
 
 def test_states_are_learned_once_and_reused(data):
     formulas = formulars.parse(
         "y ~ winsorize(negate(x), p=0.5) - 1",
-        transforms={"negate": lambda x: -x, "winsorize": Winsorize()},
+        transforms={
+            "negate": lambda x: -x,
+            "winsorize": StatefulTransform(fit=learn_bounds, transform=clip),
+        },
     )
     models = formulas.fit(data)
-    assert state(models.fitted[0]) == {"lower": -5.0, "upper": -3.0}
+    assert state(models.fitted[0]) == {"lower_bound": -5.0, "upper_bound": -3.0}
     new = polars.DataFrame({"y": [0.0, 0.0], "x": [-100.0, 4.0]})
     assert models.transform(new)[0].design().rows() == [(0.0, -3.0), (0.0, -4.0)]
 
 
-def test_states_are_plain_values(data):
+def test_states_are_values_or_frames(data):
     values = {
         "missing": None,
         "flag": True,
@@ -151,107 +157,37 @@ def test_states_are_plain_values(data):
         "time": datetime.datetime(2020, 1, 2, 3),
     }
     table = polars.DataFrame({"key": ["a"], "value": [1.0]})
-    fitted = fit("y ~ f(x) - 1", Returns({**values, "table": table}), data).fitted
+    learned = {**values, "table": table, "knots": table["value"]}
+    fitted = fit("y ~ f(x) - 1", learn(learned), data).fitted
     # Twice, since a loaded formula must still know its transforms
     loaded = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(fitted))))
     for formula in (fitted[0], loaded[0]):
-        learned = state(formula)
-        assert_frame_equal(learned.pop("table"), table)
-        assert learned == values
+        received = state(formula)
+        assert_frame_equal(received.pop("table"), table)
+        assert received.pop("knots").to_list() == [1.0]
+        assert received == values
 
 
-@pytest.mark.parametrize(
-    ("state", "message"),
-    [
-        ((1, 2), "must return the state as a dictionary, received tuple"),
-        ({"a": [1, 2]}, "state `a` must be a number, text, date or DataFrame"),
-    ],
-)
-def test_other_states_are_rejected(data, state, message):
-    with pytest.raises(TypeError, match=message):
-        fit("y ~ f(x)", Returns(state), data)
-
-
-class Remembers:
-    """Wrongly keeps what it learned on `self` instead of returning it"""
-
-    def fit(self, x):
-        self.mean = x.mean()
+def test_other_states_are_rejected(data):
+    def return_dict(x):
         return {}
 
-    def transform(self, state, x):
-        return x - self.mean
-
-
-def test_nothing_is_kept_on_the_object(data):
-    transform = Remembers()
-    with pytest.raises(AttributeError, match="no attribute 'mean'"):
+    transform = StatefulTransform(fit=return_dict, transform=ignore_state)
+    with pytest.raises(TypeError, match="expected a TransformState, received dict"):
         fit("y ~ f(x)", transform, data)
-    assert not hasattr(transform, "mean")
+    with pytest.raises(TypeError, match="Series or DataFrame, received object"):
+        TransformState(value=object())
 
 
-class Shift:
-    def __init__(self, by):
-        self.by = by
+def test_methods_are_rejected():
+    class Center:
+        def fit(self, x):
+            self.mean = x.mean()
+            return TransformState()
 
-    def fit(self, x):
-        return {}
+        def transform(self, state, x):
+            return x - self.mean
 
-    def transform(self, state, x):
-        return x + self.by
-
-
-def test_changing_an_object_does_not_change_formulas(data):
-    transform = Shift(1.0)
-    models = fit("y ~ f(x) - 1", transform, data)
-    transform.by = 100.0
-    design = models.transform(data)[0].design()
-    assert design["f(x)"].to_list() == [2.0, 6.0, 4.0]
-
-
-class OnlyFit:
-    def fit(self, x):
-        return {}
-
-    def __call__(self, x):
-        return x
-
-
-@pytest.mark.parametrize(
-    ("transform", "message"),
-    [
-        (Winsorize, "received the class Winsorize"),
-        (OnlyFit(), "OnlyFit needs the methods"),
-    ],
-)
-def test_incomplete_transforms_are_rejected_by_parse(transform, message):
-    with pytest.raises(TypeError, match=message):
-        formulars.parse("y ~ f(x)", transforms={"f": transform})
-
-
-class DifferentArguments:
-    def fit(self, x, p):
-        raise RuntimeError("`fit` was called although `transform` cannot be")
-
-    def transform(self, state, x):
-        return x
-
-
-@pytest.mark.parametrize(
-    ("source", "transform", "message"),
-    [
-        (
-            "y ~ f(x, q=1)",
-            Winsorize(),
-            "`fit` doesn't accept the arguments of the call",
-        ),
-        (
-            "y ~ f(x, p=1)",
-            DifferentArguments(),
-            "`transform` doesn't accept the arguments of the call",
-        ),
-    ],
-)
-def test_both_methods_must_accept_the_arguments(data, source, transform, message):
-    with pytest.raises(TypeError, match=message):
-        fit(source, transform, data)
+    center = Center()
+    with pytest.raises(TypeError, match="must be functions, received a method"):
+        StatefulTransform(fit=center.fit, transform=center.transform)
