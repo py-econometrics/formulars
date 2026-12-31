@@ -532,6 +532,9 @@ mod tests {
             let columns = columns(&source, &training, &input).unwrap();
             assert_eq!(columns, [expected], "{source}");
         }
+        // As in Formulaic, an inner knot on the upper bound makes the first column flat above it
+        let source = "bs(x, degree=1, knots=[1], extrapolation='extend')";
+        assert_row(source, &[0.0, 1.0], 1.5, &[1.0, 0.0]);
     }
 
     #[test]
