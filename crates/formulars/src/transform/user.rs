@@ -1,9 +1,9 @@
 use super::input::{PreparedInput, output_column_name};
-use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
-use crate::Components;
+use super::{ArgumentCount, ParameterValue, Transform, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::parse::{is_built_in, is_identifier};
 use crate::render::render_label;
+use crate::{Components, Formula, Term};
 use polars::prelude::{Column, DataFrame, Scalar};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -60,6 +60,23 @@ impl UserTransforms {
         Ok(Self {
             transforms: Arc::new(transforms),
         })
+    }
+
+    pub fn from_formulas<'a>(formulas: impl IntoIterator<Item = &'a Formula>) -> Self {
+        let transforms = formulas
+            .into_iter()
+            .flat_map(Formula::all_terms)
+            .flat_map(Term::all_factors)
+            .filter_map(|factor| {
+                let Transform::User(user) = factor.call()?.transform else {
+                    return None;
+                };
+                let definition = user.definition();
+                Some((definition.name.clone(), definition.transform.clone()))
+            });
+        Self {
+            transforms: Arc::new(transforms.collect()),
+        }
     }
 
     pub fn transforms(&self) -> &BTreeMap<String, UserTransform> {

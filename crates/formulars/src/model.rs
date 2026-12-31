@@ -1,7 +1,7 @@
 use crate::fit::Mode;
 use crate::formula::{
     BuiltFactors, FittedExpression, FittedTerm, Role, Term, ValidationError, evaluate_terms,
-    input_names, parse_one, restore_factors, save_factors, user_transforms,
+    input_names, parse_one, restore_factors, save_factors,
 };
 use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
@@ -92,7 +92,8 @@ impl FittedFormula {
     pub fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
         let expression = self.expression(role)?;
 
-        let query = parse_term(source, role, &user_transforms(&self.all_terms()))
+        let transforms = UserTransforms::from_formulas([&self.formula]);
+        let query = parse_term(source, role, &transforms)
             .map_err(|error| SelectionError::InvalidQuery(error.to_string()))?;
 
         let selected = expression.select_terms(&query)?;
@@ -135,14 +136,9 @@ impl FittedFormulas {
         self.entries.is_empty()
     }
 
-    /// The user-defined transforms that the formulas call
-    pub fn user_transforms(&self) -> UserTransforms {
-        let terms = self.iter().flat_map(FittedFormula::all_terms);
-        user_transforms(&terms.collect::<Vec<_>>())
-    }
-
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&FittedFormula>> {
-        let formula = parse_one(source, &self.user_transforms())?;
+        let transforms = UserTransforms::from_formulas(self.iter().map(FittedFormula::formula));
+        let formula = parse_one(source, &transforms)?;
         Ok(self.iter().find(|fitted| fitted.formula == formula))
     }
 
@@ -364,7 +360,8 @@ impl BuiltFormulas {
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&BuiltFormula>> {
-        let formula = parse_one(source, &self.fitted().user_transforms())?;
+        let transforms = UserTransforms::from_formulas(self.iter().map(BuiltFormula::formula));
+        let formula = parse_one(source, &transforms)?;
         Ok(self.get(&formula))
     }
 
@@ -508,7 +505,7 @@ mod tests {
     mod transforms {
         use super::*;
         use crate::transform::user::tests::{Closure, input};
-        use crate::{Components, UserTransform, UserTransforms};
+        use crate::{Components, FittedFormula, UserTransform, UserTransforms};
         use std::sync::Arc;
 
         fn transforms() -> UserTransforms {
@@ -549,7 +546,7 @@ mod tests {
         fn formulas_are_restored_with_the_transforms_that_they_call() {
             let models = fit("y ~ x + [z ~ log(double(x))]");
             let fitted = models.fitted();
-            let called = fitted.user_transforms();
+            let called = UserTransforms::from_formulas(fitted.iter().map(FittedFormula::formula));
             assert!(called.transforms().keys().eq(["double"]));
 
             let saved = fitted.save().unwrap();
