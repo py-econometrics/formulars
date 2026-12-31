@@ -457,6 +457,21 @@ fn construction_result<T>(cursor: &mut &str, value: Option<T>) -> ModalResult<T>
     })
 }
 
+/// Raises if the product of `left` and `right` would silently drop a factor
+fn reject_lost_factor<L: ast::Layer>(
+    cursor: &mut &str,
+    left: &ast::ExpressionAst<L>,
+    right: &ast::ExpressionAst<L>,
+) -> ModalResult<()> {
+    match left.lost_factor(right) {
+        Some(factor) => Err(ErrMode::Cut(ContextError::from_external_error(
+            &*cursor,
+            ConstructionError::LostFactor(Arc::clone(factor)),
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Constructs a product of `left` and `right`, unless it would silently drop a factor
 fn construct_product<L: ast::Layer>(
     cursor: &mut &str,
@@ -464,11 +479,10 @@ fn construct_product<L: ast::Layer>(
     left: ast::ExpressionAst<L>,
     right: ast::ExpressionAst<L>,
 ) -> ModalResult<ast::ExpressionAst<L>> {
-    if let Some(factor) = left.lost_factor(&right) {
-        return Err(ErrMode::Cut(ContextError::from_external_error(
-            &*cursor,
-            ConstructionError::LostFactor(Arc::clone(factor)),
-        )));
+    reject_lost_factor(cursor, &left, &right)?;
+    if matches!(operator, ast::BinaryOperator::Nest) {
+        // `(a + b)/c` multiplies the terms on the left, too
+        reject_lost_factor(cursor, &left, &left)?;
     }
     construction_result(
         cursor,
@@ -605,8 +619,10 @@ impl ParseAtom for ast::Forbidden {
 
 impl ParseAtom for ast::WrittenTerm {
     fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
-        // Braces are transparent, so `{I(x)}` is `I(x)` and `{x}` is `x`
-        let marked = cursor.trim_start_matches(['{', ' ']).starts_with("I(");
+        // Braces are transparent, so `{(I(x))}` is `I(x)` and `{x}` is `x`
+        let marked = cursor
+            .trim_start_matches(|c: char| matches!(c, '{' | '(') || c.is_whitespace())
+            .starts_with("I(");
         alt((
             take_while(1.., is_identifier_character)
                 .verify(|name: &str| matches!(name, "0" | "1"))
@@ -740,6 +756,9 @@ fn postfix<'i, L: ParseLayer>(
             |cursor, base: ast::ExpressionAst<L>| {
                 let exponent = cut_err(preceded(multispace0, parse_exponent)).parse_next(cursor)?;
                 multispace0.parse_next(cursor)?;
+                if exponent > 1 {
+                    reject_lost_factor(cursor, &base, &base)?;
+                }
                 construction_result(cursor, base.power(exponent).ok())
             },
         ))
@@ -1160,6 +1179,8 @@ mod tests {
             ("y ~ i(g):C(g)", "y ~ 1 + C(g)"),
             ("y ~ (z - x):I(x)", "y ~ 1 + x:z"),
             ("y ~ (-x + z):I(x)", "y ~ 1 + x:z"),
+            ("y ~ (x + z + x:z)^2", "y ~ 1 + x + z + x:z"),
+            ("y ~ (x + I(x))^1", "y ~ 1 + x"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1173,12 +1194,16 @@ mod tests {
             "x/I(x)",
             "I(x):{x}",
             "x:{ I(x) }",
+            "x:{\t(I(x))}",
             "i(g, x):x",
             "i(g, x):i(h, x)",
             "x:z:I(x)",
             "x:(z + I(x))",
             "(x + z)^2:I(x)",
             "sw(z, x):I(x)",
+            "(x + I(x))^2",
+            "(x + z + I(x))**2",
+            "(x + I(x))/z",
         ] {
             let error = parse(&format!("y ~ {source}")).unwrap_err().to_string();
             assert!(error.contains("use `I(x**2)`"), "{source}: {error}");
