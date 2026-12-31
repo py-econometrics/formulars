@@ -259,6 +259,15 @@ impl Definition<SplineState> for SplineDefinition {
         }
         knots.extend(given);
         knots.resize(knots.len() + self.degree + 1, upper);
+        // The basis divides by the distances between the knots
+        let mut widths = knots.windows(2).map(|pair| pair[1] - pair[0]);
+        if (upper - lower).is_infinite()
+            || widths.any(|width| width > 0.0 && width.recip().is_infinite())
+        {
+            return Err(TransformError::NumericalError(
+                "the knots are too far apart or too close together".into(),
+            ));
+        }
         Ok(SplineState { knots })
     }
 
@@ -410,6 +419,19 @@ mod tests {
         for values in [&[2.0, 2.0][..], &[], &[f64::INFINITY]] {
             let data = data(values);
             assert!(columns("bs(x)", &data, &data).is_err(), "{values:?}");
+        }
+    }
+
+    #[test]
+    fn fit_rejects_knots_with_unusable_distances() {
+        // The last case has a usable range, but not next to its inner knot
+        for (source, values) in [
+            ("bs(x)", [-1e308, 0.0, 1e308]),
+            ("bs(x)", [0.0, 5e-311, 1e-310]),
+            ("bs(x, 4)", [0.0, 5e-311, 1.0]),
+        ] {
+            let data = data(&values);
+            assert!(columns(source, &data, &data).is_err(), "{values:?}");
         }
     }
 }
