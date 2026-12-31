@@ -66,10 +66,7 @@ impl GroupedTransform {
         inputs: &'a PreparedInput,
     ) -> Result<(&'a Column, &'a [Column]), TransformError> {
         for field in &inputs.fields[1..] {
-            // A Boolean loading is 0/1
-            if !field.dtype().is_bool() {
-                validate_numeric_field(field)?;
-            }
+            validate_numeric_field(field)?;
         }
         let (group, loadings) = inputs.frame.columns().split_at(1);
         Ok((&group[0], loadings))

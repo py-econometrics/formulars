@@ -86,8 +86,9 @@ impl PreparedInput {
     }
 }
 
+/// Rejects a column that is neither numeric nor Boolean, which stands for 0/1
 pub(crate) fn validate_numeric_field(field: &Field) -> Result<(), TransformError> {
-    if !field.dtype().is_primitive_numeric() {
+    if !field.dtype().is_primitive_numeric() && !field.dtype().is_bool() {
         return Err(TransformError::NonNumericInput {
             name: field.name().clone(),
             actual: field.dtype().to_string(),
