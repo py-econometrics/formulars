@@ -105,7 +105,8 @@ def test_children_belong_to_a_role(data):
 def test_first_stages_are_formulas(data):
     formula = formulars.parse("y ~ 1 + [x ~ z] | firm")[0]
     stages = formula.first_stages()
-    assert [str(stage) for stage in stages] == ["x ~ z - 1 | firm"]
+    expected = formulars.parse("x ~ z | firm")
+    assert [str(stage) for stage in stages] == [str(expected[0])]
     model = stages.fit(data)[0]
     assert model.select(Role.Independent).design().columns == ["z"]
 
