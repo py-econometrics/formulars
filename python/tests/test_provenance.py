@@ -1,3 +1,5 @@
+import datetime
+
 import polars
 import pytest
 from polars.testing import assert_series_equal
@@ -116,3 +118,36 @@ def test_columns_of_an_absent_role_raise_key_error(data):
 def test_frame_without_columns_keeps_its_height(data):
     model = formulars.parse("y ~ x").fit(data)[0]
     assert model.select_terms("x - x", Role.Independent).design().height == 3
+
+
+@pytest.mark.parametrize(
+    ("effect", "regressors"),
+    [
+        ("g", "C(g)"),
+        ("`a b`", "C(`a b`)"),
+        ("small", "C(small)"),
+        ("large:g", "C(large):C(g)"),
+        ("flag:day:g", "C(flag):C(day):C(g)"),
+        ("g[large]", "C(g)"),
+    ],
+)
+def test_fixed_effects_name_their_levels_as_regressors(effect, regressors):
+    data = polars.DataFrame(
+        {
+            "g": ["x`y", "b", "b"],
+            "a b": [1, 2, 3],
+            "small": polars.Series([0.1, 0.2, 0.1], dtype=polars.Float32),
+            "large": [2e20, 1.0, 2.0],
+            "flag": [True, False, True],
+            "day": [datetime.date(2020, 1, day) for day in (1, 2, 2)],
+        }
+    )
+    formula = f"0 ~ 0 + {regressors} | {effect}"
+    model = formulars.parse(formula).fit(data, full_rank=False)[0]
+    (fixed_effect,) = model.fitted.fixed_effects
+    names = fixed_effect.level_names()
+    assert len(names) == fixed_effect.levels.height
+    # A row has the value 1 in the regressor that its level names
+    design = model.select(Role.Independent).design()
+    codes = model.fixed_effects[0].codes
+    assert [design[names[code]][row] for row, code in enumerate(codes)] == [1, 1, 1]
