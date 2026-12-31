@@ -693,6 +693,11 @@ impl Term {
         }
     }
 
+    /// The columns that the term reads
+    pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
+        input_names(&[self])
+    }
+
     pub(crate) fn intercept() -> Self {
         Self {
             kind: TermKind::Intercept,
