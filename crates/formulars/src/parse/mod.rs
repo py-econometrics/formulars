@@ -420,20 +420,28 @@ fn parse_transform_argument_keyword(cursor: &mut &str) -> ModalResult<TransformC
     })
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum ConstructionError {
     Unsupported,
-    LostFactor(String),
+    LostFactor(Arc<Factor>),
 }
 
 impl std::fmt::Display for ConstructionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("operation is not supported"),
-            Self::LostFactor(factor) => write!(
-                f,
-                "the product repeats `{factor}`, use `I({factor}**2)` for its square"
-            ),
+            Self::LostFactor(factor) => {
+                let name = factor.render();
+                write!(f, "the product repeats `{name}`")?;
+                // `I(...)` and `C(...)` reject arguments with several columns
+                if !factor.expands() {
+                    write!(
+                        f,
+                        ", use `I({name}**2)` for its square or `C({name})` if it is categorical"
+                    )?;
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -459,7 +467,7 @@ fn construct_product<L: ast::Layer>(
     if let Some(factor) = left.lost_factor(&right) {
         return Err(ErrMode::Cut(ContextError::from_external_error(
             &*cursor,
-            ConstructionError::LostFactor(factor.render()),
+            ConstructionError::LostFactor(Arc::clone(factor)),
         )));
     }
     construction_result(
@@ -1136,6 +1144,8 @@ mod tests {
             let error = parse(&format!("y ~ {source}")).unwrap_err().to_string();
             assert!(error.contains("use `I(x**2)`"), "{source}: {error}");
         }
+        let error = parse("y ~ poly(x, 2):I(poly(x, 2))").unwrap_err();
+        assert!(!error.to_string().contains("use"), "{error}");
     }
 
     #[test]

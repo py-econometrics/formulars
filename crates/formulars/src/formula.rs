@@ -319,6 +319,11 @@ impl Factor {
         }
     }
 
+    /// Whether the factor can have several columns
+    pub(crate) fn expands(&self) -> bool {
+        matches!(&self.kind, FactorKind::Call { transform, .. } if transform.expands())
+    }
+
     pub(crate) fn is_categorical(&self) -> bool {
         matches!(
             self.kind,
@@ -443,9 +448,7 @@ impl Factor {
 
                 for argument in arguments {
                     argument.validate()?;
-                    if let FactorKind::Call { transform, .. } = &argument.kind
-                        && transform.expands()
-                    {
+                    if argument.expands() {
                         return Err(ValidationError::InvalidTransformComposition);
                     }
                 }
