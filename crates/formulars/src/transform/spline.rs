@@ -314,13 +314,13 @@ impl Definition<SplineState> for SplineDefinition {
         validate_numeric_field(field)?;
         let input = input.as_materialized_series().cast(&DataType::Float64)?;
         let values = input.filter(&input.is_finite()?)?;
-        let (Some(lower), Some(upper)) = (values.min::<f64>()?, values.max::<f64>()?) else {
+        let lower = self.lower_bound.or(values.min::<f64>()?);
+        let upper = self.upper_bound.or(values.max::<f64>()?);
+        let (Some(lower), Some(upper)) = (lower, upper) else {
             return Err(TransformError::NumericalError(
                 "no finite values to place the knots at".into(),
             ));
         };
-        let lower = self.lower_bound.unwrap_or(lower);
-        let upper = self.upper_bound.unwrap_or(upper);
         if lower >= upper {
             return Err(TransformError::NumericalError(format!(
                 "the input has no range between {lower} and {upper}"
@@ -506,6 +506,15 @@ mod tests {
         let source = "bs(x, 2, degree=1, lower_bound=0, upper_bound=8)";
         for (x, expected) in [(1.5, [0.5, 0.0]), (8.0, [0.0, 1.0])] {
             assert_row(source, &[2.0, 3.0, 4.0], x, &expected);
+        }
+    }
+
+    #[test]
+    fn given_bounds_need_no_data() {
+        let source = "bs(x, degree=1, lower_bound=0, upper_bound=2)";
+        for training in [data(&[]), df!("x" => [None::<f64>; 2]).unwrap()] {
+            let columns = columns(source, &training, &data(&[1.0])).unwrap();
+            assert_eq!(columns, [[Some(0.5)]]);
         }
     }
 
