@@ -825,7 +825,7 @@ pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'
 pub fn parse_term(source: &str) -> ParseResult<'_, Formula> {
     let term = |cursor: &mut &str| -> ModalResult<Expression> {
         let start = *cursor;
-        let node = parse_node::<ast::SingleSimpleFormula>(cursor)?;
+        let node = parse_node::<ast::SingleTerm>(cursor)?;
         let expression = node.expand().remove(0);
         if expression.is_one_regressor() {
             return Ok(expression);
@@ -1230,8 +1230,8 @@ mod tests {
             assert_eq!(parse_term(source).unwrap().to_string(), expected);
         }
         for source in [
-            "", "1", "0", "1 + x", "x + z", "x*z", "x - x", "y ~ x", "x | f", "sw(x, z)",
-            "[a ~ z]", "log(x", "x z",
+            "", "1", "0", "1 + x", "x + z", "x - z", "x - 1", "0 + x", "x + x", "-x", "x^2", "x*z",
+            "x - x", "y ~ x", "x | f", "sw(x, z)", "[a ~ z]", "log(x", "x z",
         ] {
             assert!(parse_term(source).is_err(), "{source}");
         }
