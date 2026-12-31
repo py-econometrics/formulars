@@ -748,6 +748,12 @@ impl Term {
     }
 
     #[getter]
+    fn input_names(&self) -> BTreeSet<String> {
+        let names = self.inner.input_names().into_iter();
+        names.map(PlSmallStr::into_string).collect()
+    }
+
+    #[getter]
     fn fixed_effect(&self) -> Option<FixedEffect> {
         let inner = self.inner.as_fixed_effect()?;
         Some(FixedEffect { inner })

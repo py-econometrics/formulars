@@ -94,6 +94,14 @@ def test_unfitted_terms_belong_to_a_role():
     ]
 
 
+def test_terms_name_the_columns_that_they_read():
+    formula = formulars.parse("y ~ log(x):C(`a b`) + I(z*z) | firm[w]")[0]
+    names = [term.input_names for term in formula.terms(Role.Independent)]
+    assert names == [{"x", "a b"}, {"z"}]
+    (term,) = formula.terms(Role.FixedEffect)
+    assert term.input_names == {"firm", "w"}
+
+
 def test_children_belong_to_a_role(data):
     formulas = formulars.parse("[z ~ x] ~ x")
     model = formulas.fit(data)[0]
