@@ -22,16 +22,6 @@ pub enum UserTransform {
     Stateless(Arc<dyn StatelessTransform>),
 }
 
-impl UserTransform {
-    /// The value that was passed in, if its type is `T`
-    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
-        let transform: &dyn Any = match self {
-            Self::Stateless(transform) => transform.as_ref(),
-        };
-        transform.downcast_ref()
-    }
-}
-
 impl PartialEq for UserTransform {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -282,13 +272,6 @@ pub(crate) mod tests {
         let columns = vec![x.clone(), (x * 2.0).with_name("`x` doubled".into())];
         let columns = DataFrame::new(x.len(), columns);
         Ok(expanded(columns.unwrap()))
-    }
-
-    #[test]
-    fn transforms_can_be_read_as_their_own_type() {
-        let transform = UserTransform::Stateless(Arc::new(Closure(with_double)));
-        assert!(transform.downcast_ref::<Closure>().is_some());
-        assert!(transform.downcast_ref::<Call>().is_none());
     }
 
     #[test]

@@ -1,11 +1,10 @@
 use formulars::{ColumnSelection, ModelError, SelectionError, TransformError};
 use polars::prelude::{Column, DataFrame, IntoColumn, IntoSeries, PlSmallStr, Scalar};
-use pyo3::exceptions::{
-    PyException, PyIndexError, PyKeyError, PySyntaxError, PyTypeError, PyValueError,
-};
+use pyo3::exceptions::{PyIndexError, PyKeyError, PySyntaxError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyString, PyTuple};
 use pyo3_polars::{PyDataFrame, PySeries};
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -15,7 +14,7 @@ mod _formulars {
     use super::{
         BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFormula,
         FittedFormulas, FittedTerm, FixedEffect, Formula, FormulaColumn, Formulas, Role, Term,
-        TransformCall, TransformState, parse_many,
+        TransformCall, TransformState,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -28,43 +27,52 @@ mod _formulars {
     }
 }
 
-/// A Python function
-#[derive(Debug)]
-struct PythonObject(Py<PyAny>);
+#[derive(Debug, IntoPyObject)]
+struct PythonTransform(Py<PyAny>);
 
-impl formulars::StatelessTransform for PythonObject {
+impl FromPyObject<'_, '_> for PythonTransform {
+    type Error = PyErr;
+
+    fn extract(transform: Borrowed<'_, '_, PyAny>) -> PyResult<Self> {
+        if !transform.is_callable() {
+            return type_error("a function", &transform);
+        }
+        Ok(Self(transform.to_owned().unbind()))
+    }
+}
+
+impl formulars::StatelessTransform for PythonTransform {
     fn transform(
         &self,
         call: &formulars::UserCall,
     ) -> Result<formulars::Components<Column>, formulars::UserError> {
-        with_python_arguments(call, |arguments, keywords| {
-            let function = self.0.bind(arguments.py());
-            python_output(function.call(arguments, Some(&keywords))?)
+        Python::attach(|py| {
+            let (arguments, keywords) = python_arguments(py, call)?;
+            let output = self.0.bind(py).call(arguments, Some(&keywords))?;
+            Ok(python_output(output)?)
         })
     }
 }
 
-fn with_python_arguments<T>(
+fn python_arguments<'py>(
+    py: Python<'py>,
     call: &formulars::UserCall,
-    run: impl FnOnce(Bound<'_, PyTuple>, Bound<'_, PyDict>) -> PyResult<T>,
-) -> Result<T, formulars::UserError> {
-    Python::attach(|py| {
-        let arguments = call.arguments.iter().map(|argument| match argument {
-            formulars::UserArgument::Input(column) => {
-                let series = PySeries(column.as_materialized_series().clone());
-                Ok(series.into_pyobject(py)?.unbind())
-            }
-            formulars::UserArgument::Literal(value) => scalar_to_python(py, value),
-        });
-        let arguments = PyTuple::new(py, arguments.collect::<PyResult<Vec<_>>>()?)?;
-        run(arguments, parameters_to_python(py, &call.keywords)?)
-    })
-    .map_err(Into::into)
+) -> PyResult<(Bound<'py, PyTuple>, Bound<'py, PyDict>)> {
+    let arguments = call.arguments.iter().map(|argument| match argument {
+        formulars::UserArgument::Input(column) => {
+            let series = PySeries(column.as_materialized_series().clone());
+            Ok(series.into_pyobject(py)?.unbind())
+        }
+        formulars::UserArgument::Literal(value) => scalar_to_python(py, value),
+    });
+    let arguments = PyTuple::new(py, arguments.collect::<PyResult<Vec<_>>>()?)?;
+    Ok((arguments, parameters_to_python(py, &call.keywords)?))
 }
 
 fn python_output(output: Bound<'_, PyAny>) -> PyResult<formulars::Components<Column>> {
-    let helpers = output.py().import("formulars._transforms")?;
-    let output = helpers.call_method1("to_polars", (output,))?;
+    if let Ok(PySeries(series)) = output.extract() {
+        return Ok(formulars::Components::Single(series.into_column()));
+    }
     if let Ok(PyDataFrame(frame)) = output.extract() {
         let columns = frame.into_columns().into_iter().map(|column| {
             let name = Scalar::from(column.name().clone());
@@ -72,46 +80,35 @@ fn python_output(output: Bound<'_, PyAny>) -> PyResult<formulars::Components<Col
         });
         return Ok(formulars::Components::Expanded(columns.collect()));
     }
-    let PySeries(series) = output.extract()?;
-    Ok(formulars::Components::Single(series.into_column()))
+    type_error("a Series or DataFrame", &output)
 }
 
 /// Transforms by name, as passed from Python
-type PythonTransforms<'py> = BTreeMap<String, Bound<'py, PyAny>>;
+type PythonTransforms = BTreeMap<String, PythonTransform>;
 
-/// A callable that restores formulas from `Saved` and the transforms that they call
-type Reduced<'py, Callable, Saved> =
-    PyResult<(Bound<'py, Callable>, (Saved, PythonTransforms<'py>))>;
-
-fn user_transforms(transforms: PythonTransforms<'_>) -> PyResult<formulars::UserTransforms> {
-    let transforms = transforms.into_iter();
-    let transforms = transforms.map(|(name, transform)| Ok((name, user_transform(transform)?)));
-    formulars::UserTransforms::new(transforms.collect::<PyResult<Vec<_>>>()?).map_err(value_error)
+fn user_transforms(transforms: PythonTransforms) -> PyResult<formulars::UserTransforms> {
+    let transforms = transforms.into_iter().map(|(name, transform)| {
+        let transform = formulars::UserTransform::Stateless(Arc::new(transform));
+        (name, transform)
+    });
+    formulars::UserTransforms::new(transforms).map_err(value_error)
 }
 
-fn user_transform(transform: Bound<'_, PyAny>) -> PyResult<formulars::UserTransform> {
-    if transform.is_callable() {
-        let transform = PythonObject(transform.unbind());
-        return Ok(formulars::UserTransform::Stateless(Arc::new(transform)));
-    }
-    let kind = transform.get_type();
-    let message = format!("expected a function, received {}", kind.name()?);
-    Err(PyTypeError::new_err(message))
-}
-
-/// The inverse of `user_transforms`
-fn python_transforms<'py>(
-    py: Python<'py>,
-    transforms: &formulars::UserTransforms,
-) -> PythonTransforms<'py> {
-    let transforms = transforms
+fn python_transforms<'a>(
+    py: Python<'_>,
+    formulas: impl IntoIterator<Item = &'a formulars::Formula>,
+) -> PythonTransforms {
+    formulars::UserTransforms::from_formulas(formulas)
         .transforms()
         .iter()
         .filter_map(|(name, transform)| {
-            let PythonObject(object) = transform.downcast_ref()?;
-            Some((name.to_owned(), object.bind(py).clone()))
-        });
-    transforms.collect()
+            let transform: &dyn Any = match transform {
+                formulars::UserTransform::Stateless(transform) => transform.as_ref(),
+            };
+            let PythonTransform(object) = transform.downcast_ref()?;
+            Some((name.to_owned(), PythonTransform(object.clone_ref(py))))
+        })
+        .collect()
 }
 
 /// Skip columns of a Python `DataFrame` that are not needed
@@ -123,14 +120,6 @@ fn read_columns(data: &Bound<'_, PyAny>, names: &BTreeSet<PlSmallStr>) -> PyResu
     let names = names.iter().map(PlSmallStr::as_str).collect::<Vec<_>>();
     let PyDataFrame(selected) = data.get_item(names).map_err(value_error)?.extract()?;
     Ok(selected)
-}
-
-#[pyfunction]
-fn parse_many(formulas: Vec<String>, transforms: PythonTransforms<'_>) -> PyResult<Formulas> {
-    let transforms = user_transforms(transforms)?;
-    formulars::parse_many(formulas.iter().map(String::as_str), &transforms)
-        .map(|inner| Formulas { inner })
-        .map_err(syntax_error)
 }
 
 #[pyclass(frozen, module = "formulars")]
@@ -191,12 +180,18 @@ struct Formulas {
 
 #[pymethods]
 impl Formulas {
-    fn __reduce__<'py>(&self, py: Python<'py>) -> Reduced<'py, PyAny, Vec<String>> {
-        let sources = self.inner.iter().map(ToString::to_string).collect();
-        let transforms = formulars::UserTransforms::from_formulas(self.inner.iter());
-        let transforms = python_transforms(py, &transforms);
-        let parse = py.import("formulars._formulars")?.getattr("parse_many")?;
-        Ok((parse, (sources, transforms)))
+    #[new]
+    fn new(formulas: Vec<String>, transforms: PythonTransforms) -> PyResult<Self> {
+        let transforms = user_transforms(transforms)?;
+        formulars::parse_many(formulas.iter().map(String::as_str), &transforms)
+            .map(|inner| Self { inner })
+            .map_err(syntax_error)
+    }
+
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let sources: Vec<String> = self.inner.iter().map(ToString::to_string).collect();
+        let transforms = python_transforms(py, self.inner.iter());
+        (py.get_type::<Self>(), (sources, transforms)).into_pyobject(py)
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -254,25 +249,21 @@ struct FittedFormulas {
 #[pymethods]
 impl FittedFormulas {
     #[new]
-    #[pyo3(signature = (saved, transforms = PythonTransforms::new()))]
-    fn new(saved: &[u8], transforms: PythonTransforms<'_>) -> PyResult<Self> {
+    fn new(saved: &[u8], transforms: PythonTransforms) -> PyResult<Self> {
         formulars::FittedFormulas::restore_with(saved, &user_transforms(transforms)?)
             .map(|inner| Self { inner })
             .map_err(value_error)
     }
 
-    fn __reduce__<'py>(&self, py: Python<'py>) -> Reduced<'py, PyType, Bound<'py, PyBytes>> {
+    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         let saved = self
             .inner
             .save()
             .map_err(|error| PyTypeError::new_err(error.to_string()))?;
         let formulas = self.inner.iter().map(formulars::FittedFormula::formula);
-        let transforms = formulars::UserTransforms::from_formulas(formulas);
-        let transforms = python_transforms(py, &transforms);
-        Ok((
-            py.get_type::<Self>(),
-            (PyBytes::new(py, &saved), transforms),
-        ))
+        let transforms = python_transforms(py, formulas);
+        let saved = PyBytes::new(py, &saved);
+        (py.get_type::<Self>(), (saved, transforms)).into_pyobject(py)
     }
 
     fn __copy__(slf: Py<Self>) -> Py<Self> {
@@ -976,25 +967,28 @@ fn value_error(error: impl ToString) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
-/// Keeps the exception of a user-defined transform as the cause
+/// Exceptions of user-defined transforms name the call
 fn model_error(error: ModelError) -> PyErr {
-    let exception = value_error(&error);
     if let ModelError::TransformCall {
-        error: TransformError::User(cause),
-        ..
-    } = error
-        && let Ok(cause) = cause.downcast::<PyErr>()
+        call,
+        error: TransformError::User(exception),
+    } = &error
+        && let Some(exception) = exception.downcast_ref::<PyErr>()
     {
         return Python::attach(|py| {
-            // `KeyboardInterrupt` and `SystemExit` aren't errors of the transform
-            if !cause.is_instance_of::<PyException>(py) {
-                return *cause;
-            }
-            exception.set_cause(py, Some(*cause));
-            exception
+            let note = format!("raised in the call `{call}` of a formula");
+            // If the note can't be added, raise the exception without it
+            let _ = exception.add_note(py, note);
+            exception.clone_ref(py)
         });
     }
-    exception
+    value_error(error)
+}
+
+fn type_error<T>(expected: &str, received: &Bound<'_, PyAny>) -> PyResult<T> {
+    let received = received.get_type().name()?;
+    let message = format!("expected {expected}, received {received}");
+    Err(PyTypeError::new_err(message))
 }
 
 fn syntax_error(error: impl ToString) -> PyErr {

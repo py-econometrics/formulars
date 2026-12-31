@@ -1,6 +1,7 @@
 from collections.abc import Callable, Mapping, Sequence
 
-from . import _formulars
+import polars
+
 from ._formulars import (
     BuiltFixedEffect,
     BuiltFormula,
@@ -19,7 +20,6 @@ from ._formulars import (
     TransformCall,
     TransformState,
 )
-from ._transforms import Output
 
 __all__ = [
     "BuiltFixedEffect",
@@ -45,7 +45,8 @@ __all__ = [
 def parse(
     formulas: str | Sequence[str],
     *,
-    transforms: Mapping[str, Callable[..., Output]] | None = None,
+    transforms: Mapping[str, Callable[..., polars.Series | polars.DataFrame]]
+    | None = None,
 ) -> Formulas:
     """Parse formulas, which can call `transforms` by name.
 
@@ -55,8 +56,4 @@ def parse(
     """
     if isinstance(formulas, str):
         formulas = [formulas]
-
-    if isinstance(formulas, (bytes, bytearray)):
-        raise TypeError("expected a formula string or an iterable of strings")
-
-    return _formulars.parse_many(formulas, dict(transforms or {}))
+    return Formulas(formulas, dict(transforms or {}))

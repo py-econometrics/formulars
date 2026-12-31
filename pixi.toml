@@ -14,7 +14,6 @@ uv = ">=0.4"
 # Everything else that CI needs for the checks and tests
 [feature.test.dependencies]
 pytest = ">=8"
-numpy = ">=2"
 ruff = "*"
 ty = "*"
 
