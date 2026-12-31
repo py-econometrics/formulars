@@ -870,8 +870,12 @@ fn build_call(
 ) -> Result<Factor, TransformCallError> {
     let transform = match name {
         "log" => Transform::Expression(ExpressionTransform::LOG),
+        "log2" => Transform::Expression(ExpressionTransform::LOG2),
+        "log10" => Transform::Expression(ExpressionTransform::LOG10),
+        "log1p" => Transform::Expression(ExpressionTransform::LOG1P),
         "exp" => Transform::Expression(ExpressionTransform::EXP),
         "sqrt" => Transform::Expression(ExpressionTransform::SQRT),
+        "abs" => Transform::Expression(ExpressionTransform::ABS),
         "add" => Transform::Expression(ExpressionTransform::ADD),
         "sub" => Transform::Expression(ExpressionTransform::SUB),
         "mul" => Transform::Expression(ExpressionTransform::MUL),
@@ -1380,8 +1384,12 @@ mod tests {
     fn calls_are_kept_as_written() {
         for call in [
             "log(x)",
+            "log2(x)",
+            "log10(x)",
+            "log1p(x)",
             "exp(x)",
             "sqrt(x)",
+            "abs(x)",
             "add(x, z)",
             "sub(z, x)",
             "mul(x, z)",
