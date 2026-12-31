@@ -1112,6 +1112,7 @@ mod tests {
             ("y ~ i(g, x):(i(g, x) + C(g))", "y ~ 1 + C(g):x"),
             ("y ~ i(g):C(g)", "y ~ 1 + C(g)"),
             ("y ~ (z - x):I(x)", "y ~ 1 + x:z"),
+            ("y ~ (-x + z):I(x)", "y ~ 1 + x:z"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1129,7 +1130,8 @@ mod tests {
             "i(g, x):i(h, x)",
             "x:z:I(x)",
             "x:(z + I(x))",
-            "sw(x, z):I(x)",
+            "(x + z)^2:I(x)",
+            "sw(z, x):I(x)",
         ] {
             let error = parse(&format!("y ~ {source}")).unwrap_err().to_string();
             assert!(error.contains("use `I(x**2)`"), "{source}: {error}");
