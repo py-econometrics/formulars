@@ -14,6 +14,7 @@ mod _formulars {
         BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution,
         FittedFixedEffect, FittedFormula, FittedFormulas, FittedTerm, FixedEffect, Formula,
         FormulaColumn, Formulas, Role, Term, TransformCall, TransformState, parse, parse_many,
+        parse_term,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -52,6 +53,13 @@ fn parse(formulas: &str) -> PyResult<Formulas> {
 fn parse_many(formulas: Vec<String>) -> PyResult<Formulas> {
     formulars::parse_many(formulas.iter().map(String::as_str))
         .map(|inner| Formulas { inner })
+        .map_err(syntax_error)
+}
+
+#[pyfunction]
+fn parse_term(term: &str) -> PyResult<Formula> {
+    formulars::parse_term(term)
+        .map(|inner| Formula { inner })
         .map_err(syntax_error)
 }
 
