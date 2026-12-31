@@ -2,6 +2,7 @@ use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError, call_name};
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey};
+use crate::parse::parse_scalar;
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
 use crate::transform::render::render_scalar;
 use polars::chunked_array::cast::CastOptions;
@@ -14,6 +15,7 @@ use polars_arrow::array::{Array, PrimitiveArray, View};
 use polars_arrow::datatypes::ArrowDataType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use winnow::Parser;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Levels {
@@ -311,9 +313,14 @@ impl CategoricalDefinition {
             if let Some(index) = (0..levels.len()).find(|&index| {
                 level_bins[index].is_none() && render_scalar(&fitted_levels[index]) == name.as_str()
             }) {
+                let level = Self::value_name(&fitted_levels[index]);
+                // Infinite floats and integers outside i64 don't parse
+                let hint = match parse_scalar.parse(&level) {
+                    Ok(_) => format!("; add {level} to the bin"),
+                    Err(_) => String::new(),
+                };
                 return Err(TransformError::InvalidParameter(format!(
-                    "bin '{name}' has the same name as an unbinned level; add {} to the bin",
-                    Self::value_name(&fitted_levels[index]),
+                    "bin '{name}' has the same name as an unbinned level{hint}"
                 )));
             }
         }
@@ -880,6 +887,17 @@ mod tests {
             assert!(error.to_string().ends_with(&suggestion), "{error}");
             let source = format!("C(x, bin={{'{bin}': [{members}, {level}]}})");
             assert_eq!(levels(&fit(&source, &data).unwrap()), [bin]);
+        }
+        // No literal stands for these levels, so the error doesn't suggest adding them
+        for (x, bin) in [
+            (Column::new("x".into(), [1.0, f64::INFINITY]), "inf"),
+            (
+                Column::new("x".into(), [1, u64::MAX]),
+                "18446744073709551615",
+            ),
+        ] {
+            let error = fit(&format!("C(x, bin={{'{bin}': 1}})"), &x.into_frame()).unwrap_err();
+            assert!(error.to_string().ends_with("an unbinned level"), "{error}");
         }
     }
 
