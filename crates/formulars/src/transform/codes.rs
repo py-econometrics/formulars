@@ -6,7 +6,7 @@ use polars::prelude::{
     all_horizontal, col, dtype_cols, lit, when,
 };
 use polars_arrow::array::BooleanArray;
-use polars_arrow::bitmap::{Bitmap, MutableBitmap};
+use polars_arrow::bitmap::MutableBitmap;
 use polars_arrow::compute::utils::combine_validities_and;
 use polars_arrow::datatypes::ArrowDataType;
 use std::collections::BTreeSet;
@@ -43,14 +43,6 @@ pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<DataFrame> {
         .collect()
 }
 
-/// Which rows of `frame` have no nulls. `None` if no column has a validity mask
-pub(super) fn row_validity(frame: &DataFrame) -> Option<Bitmap> {
-    let columns = frame.columns().iter();
-    columns
-        .filter_map(Column::rechunk_validity)
-        .reduce(|left, right| &left & &right)
-}
-
 pub(super) fn map_codes(frame: &DataFrame, mapping: &DataFrame) -> PolarsResult<Column> {
     if let [input] = frame.columns()
         && (input.dtype().is_categorical() || input.dtype().is_enum())
@@ -75,7 +67,11 @@ pub(super) fn map_codes(frame: &DataFrame, mapping: &DataFrame) -> PolarsResult<
 
     // A join is slower when a column contains nulls; join on columns without nulls and use
     // the validity mask to nullify later which works because it's an n:1 left join
-    let validity = row_validity(frame);
+    let validity = frame
+        .columns()
+        .iter()
+        .filter_map(Column::rechunk_validity)
+        .reduce(|left, right| &left & &right);
     let frame = match validity {
         None => frame.clone(),
         Some(_) => {
@@ -302,7 +298,6 @@ impl Codes {
 
 #[cfg(test)]
 mod tests {
-    use super::row_validity;
     use crate::ColumnSelection;
     use polars::prelude::{DataFrame, df};
 
@@ -359,12 +354,5 @@ mod tests {
                 [Some(false), Some(true), None, Some(false)],
             ]
         );
-    }
-
-    #[test]
-    fn rows_are_valid_if_no_column_is_null() {
-        let frame = df!("x" => [Some(1), None, Some(3)], "z" => [Some(1), Some(2), None]).unwrap();
-        let valid = row_validity(&frame).unwrap();
-        assert!(valid.iter().eq([true, false, false]));
     }
 }
