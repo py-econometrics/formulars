@@ -1434,6 +1434,8 @@ mod tests {
             "bs(x, 5, knots=[1])",
             "bs(x, knots=1)",
             "bs(x, knots=['a'])",
+            "bs(x, knots=[9007199254740993])",
+            "bs(x, knots=[9223372036854775807])",
             "bs(x, unknown=1)",
         ] {
             assert!(parse(&format!("y ~ {source}")).is_err(), "{source}");

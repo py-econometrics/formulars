@@ -111,6 +111,12 @@ fn count(name: &str, value: Option<ParameterValue>) -> Result<Option<usize>, Tra
 
 fn number(name: &str, value: &ParameterValue) -> Result<f64, TransformError> {
     match scalar(value) {
+        // Not back to `i64`, which would turn 2^63 into `i64::MAX`
+        Some(AnyValue::Int64(value)) if value as f64 as i128 != i128::from(value) => {
+            Err(TransformError::InvalidParameter(format!(
+                "`{name}` cannot be {value}, which has no exact floating-point value"
+            )))
+        }
         Some(AnyValue::Int64(value)) => Ok(value as f64),
         Some(AnyValue::Float64(value)) => Ok(value),
         _ => Err(TransformError::InvalidParameter(format!(
