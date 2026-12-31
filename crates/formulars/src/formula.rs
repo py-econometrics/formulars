@@ -188,16 +188,16 @@ impl FittedFixedEffect {
         &self.levels
     }
 
-    /// The name of each level as a regressor, such as `` C(f)[`a`]:C(g)[`1`] ``
+    /// The short name of each level as a regressor, such as `f::a:g::1`
     pub fn level_names(&self) -> Vec<String> {
-        let variables = self.effect.group.iter().map(Factor::categorical);
+        let variables = self.effect.group.iter().map(|factor| factor.render());
         let variables = variables.zip(self.levels.columns()).collect::<Vec<_>>();
         (0..self.levels.height())
             .map(|row| {
                 let parts = variables.iter().map(|(variable, levels)| {
                     let level = levels.get(row).expect("the row is in bounds");
                     let level = Scalar::new(levels.dtype().clone(), level.into_static());
-                    variable.render_with_key(&ComponentKey::Scalar(level))
+                    render_level(variable, &level)
                 });
                 parts.collect::<Vec<_>>().join(":")
             })
@@ -499,16 +499,6 @@ impl Factor {
         }
     }
 
-    /// The factor as `C(factor)`
-    fn categorical(factor: &Arc<Self>) -> Arc<Self> {
-        Arc::new(Self {
-            kind: FactorKind::Call {
-                transform: Transform::C(Fit::Unfitted(CategoricalDefinition::new(None, None))),
-                arguments: vec![Arc::clone(factor)],
-            },
-        })
-    }
-
     /// Encodes a bare variable with a text column in `data` as `C(variable)`.
     fn lower(factor: &Arc<Self>, data: &DataFrame) -> Result<Arc<Self>, TransformError> {
         let FactorKind::Variable(variable) = &factor.kind else {
@@ -522,7 +512,12 @@ impl Factor {
             return Ok(Arc::clone(factor));
         }
 
-        Ok(Self::categorical(factor))
+        Ok(Arc::new(Self {
+            kind: FactorKind::Call {
+                transform: Transform::C(Fit::Unfitted(CategoricalDefinition::new(None, None))),
+                arguments: vec![Arc::clone(factor)],
+            },
+        }))
     }
 
     pub fn render(&self) -> String {
@@ -1351,6 +1346,16 @@ pub struct FactorContribution {
     component: Component,
 }
 
+/// Writes a level of a categorical variable as `variable::level`, like `fixest`
+fn render_level(variable: &str, level: &Scalar) -> String {
+    let mut level = render_scalar(level);
+    // `:` separates the parts of a column
+    if level.contains([':', '`']) {
+        level = format!("`{}`", level.replace('`', "``"));
+    }
+    format!("{variable}::{level}")
+}
+
 impl FactorContribution {
     pub fn factor(&self) -> &Arc<Factor> {
         &self.factor
@@ -1368,7 +1373,7 @@ impl FactorContribution {
         self.factor.render_with_key(self.key())
     }
 
-    /// Renders a level of `C` as `variable::level`, like `fixest`, and any other part in full
+    /// Renders a level of `C` with `render_level`, and any other part in full
     fn short_name(&self) -> String {
         match (&self.factor.kind, self.key()) {
             (
@@ -1377,14 +1382,7 @@ impl FactorContribution {
                     arguments,
                 },
                 ComponentKey::Scalar(level),
-            ) => {
-                let mut level = render_scalar(level);
-                // `:` separates the parts of a column
-                if level.contains([':', '`']) {
-                    level = format!("`{}`", level.replace('`', "``"));
-                }
-                format!("{}::{level}", arguments[0].render())
-            }
+            ) => render_level(&arguments[0].render(), level),
             _ => self.render(),
         }
     }

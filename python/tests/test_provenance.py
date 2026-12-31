@@ -167,5 +167,9 @@ def test_fixed_effects_name_their_levels_as_regressors(effect, regressors):
     assert len(names) == fixed_effect.levels.height
     # A row has the value 1 in the regressor that its level names
     design = model.select(Role.Independent).design()
+    regressors = {
+        column.short_name: design[column.name]
+        for column in model.fitted.columns(Role.Independent)
+    }
     codes = model.fixed_effects[0].codes
-    assert [design[names[code]][row] for row, code in enumerate(codes)] == [1, 1, 1]
+    assert [regressors[names[code]][row] for row, code in enumerate(codes)] == [1, 1, 1]
