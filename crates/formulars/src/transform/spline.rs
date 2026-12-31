@@ -391,6 +391,8 @@ mod tests {
     fn given_knots_replace_the_quantiles() {
         let training = [0.0, 1.0, 2.0, 8.0];
         assert_row("bs(x, knots=[4], degree=1)", &training, 1.0, &[0.25, 0.0]);
+        let source = "bs(x, knots=[4], degree=1, include_intercept=true)";
+        assert_row(source, &training, 1.0, &[0.75, 0.25, 0.0]);
         // As in R, knots on the upper bound move the largest value to another column
         let source = "bs(x, knots=[8, 8], degree=1)";
         assert_row(source, &training, 8.0, &[0.0, 1.0, 0.0]);
