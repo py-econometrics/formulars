@@ -1,5 +1,7 @@
 use crate::formula::VaryingSlopes;
-use crate::parse::ast::{ExpressionAst, Forbidden, FormulaAst, Layer, StepwiseOperator};
+use crate::parse::ast::{
+    ExpressionAst, Forbidden, FormulaAst, Layer, StepwiseOperator, WrittenTerm,
+};
 use crate::{Factor, formula};
 
 fn cartesian_product_with<L: Clone, R: Clone, O>(
@@ -110,9 +112,9 @@ pub(super) trait AtomExpansion {
     fn expand_atom(&self) -> Vec<formula::Expression>;
 }
 
-impl AtomExpansion for formula::Term {
+impl AtomExpansion for WrittenTerm {
     fn expand_atom(&self) -> Vec<formula::Expression> {
-        vec![formula::Expression::from(self.clone())]
+        vec![formula::Expression::from(self.term.clone())]
     }
 }
 
