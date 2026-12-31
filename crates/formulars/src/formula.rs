@@ -853,6 +853,10 @@ impl Expression {
             .join(" + ")
     }
 
+    pub(crate) fn is_one_regressor(&self) -> bool {
+        matches!(self.terms.as_slice(), [term] if !term.is_intercept())
+    }
+
     fn has_intercept(&self) -> bool {
         self.terms.iter().any(Term::is_intercept)
     }
@@ -956,6 +960,18 @@ pub struct Formula {
 }
 
 impl Formula {
+    /// The formula without a response and fixed effects
+    pub(crate) fn from_regressors(regressors: Expression) -> Self {
+        let empty = || Expression::from_iter([]);
+        Self {
+            expressions: BTreeMap::from([
+                (Role::Dependent, empty()),
+                (Role::Independent, regressors),
+                (Role::FixedEffect, empty()),
+            ]),
+        }
+    }
+
     pub fn terms(&self, role: Role) -> &[Term] {
         self.expressions
             .get(&role)

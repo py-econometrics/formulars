@@ -810,7 +810,30 @@ pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'
     Ok(Formulas::new(formulas))
 }
 
-pub(crate) fn parse_term(source: &str, role: Role) -> ParseResult<'_, Expression> {
+/// Parses one term without a constant, such as `log(x)`, into the formula that has no other column
+pub fn parse_term(source: &str) -> ParseResult<'_, Formula> {
+    let term = |cursor: &mut &str| -> ModalResult<Expression> {
+        let start = *cursor;
+        let node = parse_node::<ast::SingleSimpleFormula>(cursor)?;
+        let expression = node.expand().remove(0);
+        if expression.is_one_regressor() {
+            return Ok(expression);
+        }
+        *cursor = start;
+        fail.context(StrContext::Expected(StrContextValue::Description(
+            "a single term such as `x` or `log(x)`",
+        )))
+        .parse_next(cursor)
+    };
+    let end = eof.context(StrContext::Expected(StrContextValue::Description(
+        "the end of the term",
+    )));
+    delimited(multispace0, term, (multispace0, end))
+        .map(Formula::from_regressors)
+        .parse(source)
+}
+
+pub(crate) fn parse_terms(source: &str, role: Role) -> ParseResult<'_, Expression> {
     let parser = |cursor: &mut &str| -> ModalResult<Expression> {
         let mut alternatives = match role {
             Role::Dependent | Role::Independent => {
@@ -1181,6 +1204,25 @@ mod tests {
             ("y ~ sw(x z)", 9),
         ] {
             assert_eq!(parse(source).unwrap_err().offset(), offset, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_term_is_the_only_column_of_its_formula() {
+        for (source, expected) in [
+            ("x", "x - 1"),
+            (" log(x) ", "log(x) - 1"),
+            ("I(x + z)", "add(x, z) - 1"),
+            ("`a b`", "`a b` - 1"),
+            ("z:x", "x:z - 1"),
+        ] {
+            assert_eq!(parse_term(source).unwrap().to_string(), expected);
+        }
+        for source in [
+            "", "1", "0", "1 + x", "x + z", "x*z", "x - x", "y ~ x", "x | f", "sw(x, z)",
+            "[a ~ z]", "log(x", "x z",
+        ] {
+            assert!(parse_term(source).is_err(), "{source}");
         }
     }
 
