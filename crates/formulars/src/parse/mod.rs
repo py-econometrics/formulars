@@ -1414,6 +1414,10 @@ mod tests {
                 "bs(x, knots=[5, 2.123456789])",
                 "degree=3, include_intercept=False, knots=[2.123456789, 5.0]",
             ),
+            (
+                "bs(x, knots=[]) + bs(x)",
+                "degree=3, df=3, include_intercept=False",
+            ),
         ] {
             let source = format!("y ~ {source}");
             assert_eq!(expand(&source), [format!("y ~ 1 + bs(x, {expected})")]);

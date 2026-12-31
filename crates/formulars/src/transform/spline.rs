@@ -48,6 +48,8 @@ impl SplineDefinition {
         let minimum = degree + usize::from(include_intercept);
         let (df, knots) = match (df, knots) {
             (df, None) => (count(Self::DF_PARAMETER, df)?.unwrap_or(minimum), None),
+            // An empty list is the default, so that both spellings are one term
+            (None, Some(ParameterValue::List(knots))) if knots.is_empty() => (minimum, None),
             (None, Some(ParameterValue::List(knots))) => {
                 let mut knots = knots
                     .into_iter()
