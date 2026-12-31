@@ -123,6 +123,16 @@ def test_built_fixed_effects_expose_codes_loadings_and_levels(data):
     assert names(effect.effect.group) == ["firm"]
 
 
+def test_fitted_fixed_effects_expose_their_levels(data):
+    model = formulars.parse("y ~ x | firm + firm:z[x]").fit(data)[0]
+    for fitted in (model.fitted, pickle.loads(pickle.dumps(model.fitted))):
+        effects = fitted.fixed_effects
+        assert [str(entry.effect) for entry in effects] == ["firm", "firm:z[x]"]
+        for effect, built in zip(effects, model.fixed_effects):
+            assert_frame_equal(effect.levels, built.levels)
+    assert model.fitted.select(Role.Independent).fixed_effects == ()
+
+
 def test_fixed_effects_support_lookup_by_source(data):
     formulas = formulars.parse("y ~ 1 | firm + firm:z[[x]]")
     formula = formulas[0]

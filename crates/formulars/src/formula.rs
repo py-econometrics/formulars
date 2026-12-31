@@ -156,38 +156,60 @@ impl FixedEffect {
     }
 }
 
+/// A fitted fixed effect with its levels
+#[derive(Clone, Debug)]
+pub struct FittedFixedEffect {
+    effect: FixedEffect,
+    levels: DataFrame,
+}
+
+impl FittedFixedEffect {
+    pub(crate) fn new(term: &Term) -> Option<Self> {
+        let grouped = term.as_factor()?.call()?;
+        let encoder = grouped.inputs().next()?.call()?;
+        let Transform::F(integer) = encoder.transform else {
+            return None;
+        };
+        Some(Self {
+            effect: term.as_fixed_effect()?,
+            levels: integer.state()?.levels(),
+        })
+    }
+
+    pub fn effect(&self) -> &FixedEffect {
+        &self.effect
+    }
+
+    /// The fitted levels. The code of a level is its row index in this frame
+    pub fn levels(&self) -> &DataFrame {
+        &self.levels
+    }
+}
+
 /// A built fixed effect with observation codes, evaluated loadings, and fitted levels
 #[derive(Clone, Debug)]
 pub struct BuiltFixedEffect {
-    effect: FixedEffect,
-    levels: DataFrame,
+    fitted: FittedFixedEffect,
     codes: Column,
     loadings: DataFrame,
 }
 
 impl BuiltFixedEffect {
     pub(crate) fn new(term: &Term, data: &[Column]) -> Option<Self> {
-        let grouped = term.as_factor()?.call()?;
-        let encoder = grouped.inputs().next()?.call()?;
-        let Transform::F(integer) = encoder.transform else {
-            return None;
-        };
-        let levels = integer.state()?.levels();
-
+        let fitted = FittedFixedEffect::new(term)?;
         let (codes, loadings) = data.split_first()?;
         let loadings = DataFrame::new(codes.len(), loadings.to_vec())
             .expect("the columns of a built term have the same height and unique names");
 
         Some(Self {
-            effect: term.as_fixed_effect()?,
-            levels,
+            fitted,
             codes: codes.clone(),
             loadings,
         })
     }
 
     pub fn effect(&self) -> &FixedEffect {
-        &self.effect
+        &self.fitted.effect
     }
 
     pub fn codes(&self) -> &Column {
@@ -199,16 +221,16 @@ impl BuiltFixedEffect {
     }
 
     pub fn intercept(&self) -> bool {
-        self.effect.intercept
+        self.effect().intercept
     }
 
     /// The fitted levels. The code of a level is its row index in this frame
     pub fn levels(&self) -> &DataFrame {
-        &self.levels
+        &self.fitted.levels
     }
 
     pub fn render(&self) -> String {
-        self.effect.render()
+        self.effect().render()
     }
 }
 
