@@ -102,6 +102,16 @@ def test_children_belong_to_a_role(data):
         assert len(parent.children(Role.Independent)) == 0
 
 
+def test_input_names_are_the_columns_that_a_formula_reads(data):
+    formulas = formulars.parse(["log(y) ~ `x`:z | firm[x]", "y ~ 1 + [x ~ C(z)]"])
+    assert formulas.input_names == {"y", "x", "z", "firm"}
+    assert formulas[0].input_names == {"y", "x", "z", "firm"}
+    assert formulas[1].input_names == {"y", "x", "z"}
+    fitted = formulas.fit(data)[0].fitted
+    assert fitted.input_names == {"y", "x", "z", "firm"}
+    assert fitted.select(Role.Independent).input_names == {"x", "z"}
+
+
 def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
     formula = formulars.parse("y ~ x | firm:year[[z]]")[0]
     (effect,) = formula.fixed_effects
