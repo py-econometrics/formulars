@@ -2,8 +2,8 @@ use super::TransformError;
 use super::input::output_column_name;
 use polars::prelude::{
     BooleanChunked, Column, DataFrame, DataType, Float64Chunked, IntoColumn, IntoLazy, JoinType,
-    MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series, UniqueKeepStrategy,
-    all_horizontal, col, dtype_cols, lit, when,
+    MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series, SortMultipleOptions,
+    UniqueKeepStrategy, all_horizontal, col, dtype_cols, lit, when,
 };
 use polars_arrow::array::BooleanArray;
 use polars_arrow::bitmap::MutableBitmap;
@@ -14,7 +14,7 @@ use std::collections::BTreeSet;
 /// The column of a mapping frame that holds each tuple's code
 pub(super) const CODE_COLUMN: &str = "__code";
 
-/// Numbers the distinct tuples of values in `frame`
+/// Numbers the distinct tuples of values in `frame` in sorted order, whatever the order of the rows
 ///
 /// The result has one row per tuple, in the order of the codes: `frame`'s columns, and the tuple's
 /// code in `CODE_COLUMN`.
@@ -23,7 +23,7 @@ pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<DataFrame> {
     let tuples = if let [input] = frame.columns()
         && (input.dtype().is_categorical() || input.dtype().is_enum())
     {
-        input.drop_nulls().unique_stable()?.into_frame().lazy()
+        input.drop_nulls().unique()?.into_frame().lazy()
     } else {
         // Prevent encoding NaN as a category
         let not_nan = dtype_cols([DataType::Float32, DataType::Float64])
@@ -37,7 +37,10 @@ pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<DataFrame> {
             .filter(all_horizontal([not_nan])?)
             .unique_stable(None, UniqueKeepStrategy::First)
     };
+    let columns = frame.columns().iter();
+    let columns = columns.map(|column| col(column.name().clone()));
     tuples
+        .sort_by_exprs(columns.collect::<Vec<_>>(), SortMultipleOptions::default())
         .with_row_index(CODE_COLUMN, None)
         .with_columns([col(CODE_COLUMN).strict_cast(DataType::UInt32)])
         .collect()

@@ -138,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn groups_are_numbered_in_order_of_appearance() {
+    fn groups_are_numbered_in_sorted_order() {
         for dtype in dtypes(["a", "b"]) {
             let f = Column::new(
                 "f".into(),
@@ -148,11 +148,22 @@ mod tests {
             data.with_column(Column::new("t".into(), [1, 1, 1, 2, 1]))
                 .unwrap();
             for (source, expected) in [
-                ("f", [Some(0), Some(1), None, Some(0), Some(0)]),
-                ("f:t", [Some(0), Some(1), None, Some(2), Some(0)]),
+                ("f", [Some(1), Some(0), None, Some(1), Some(1)]),
+                ("f:t", [Some(1), Some(0), None, Some(2), Some(1)]),
             ] {
                 assert_eq!(codes(&fit(source, &data)), expected, "{source} of {dtype}");
             }
+        }
+    }
+
+    #[test]
+    fn enums_are_numbered_in_the_order_of_their_categories() {
+        let [_, _, enumeration] = dtypes(["b", "a"]);
+        let f = Column::new("f".into(), ["a", "b"]);
+        let mut data = f.cast(&enumeration).unwrap().into_frame();
+        data.with_column(Column::new("t".into(), [1, 1])).unwrap();
+        for source in ["f", "f:t"] {
+            assert_eq!(codes(&fit(source, &data)), [Some(1), Some(0)], "{source}");
         }
     }
 
@@ -212,7 +223,7 @@ mod tests {
     #[test]
     fn infinite_values_are_groups() {
         let data = df!("x" => [f64::INFINITY, f64::NEG_INFINITY]).unwrap();
-        assert_eq!(codes(&fit("x", &data)), [Some(0), Some(1)]);
+        assert_eq!(codes(&fit("x", &data)), [Some(1), Some(0)]);
     }
 
     #[test]
@@ -245,9 +256,10 @@ mod tests {
                 .unwrap();
             for columns in [&["f"][..], &["f", "t"]] {
                 let models = fit(&columns.join(":"), &data);
-                let levels = data.select(columns.iter().copied()).unwrap().head(Some(2));
+                let levels = data.select(columns.iter().copied()).unwrap();
+                let levels = levels.head(Some(2)).reverse();
                 assert_eq!(effect(&models).levels(), &levels, "{dtype}");
-                assert_eq!(codes(&models), [Some(0), Some(1), None], "{dtype}");
+                assert_eq!(codes(&models), [Some(1), Some(0), None], "{dtype}");
             }
         }
     }

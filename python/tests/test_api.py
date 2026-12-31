@@ -386,4 +386,4 @@ print(model.transform(data).fixed_effects[0].codes.to_list())
         capture_output=True,
         check=True,
     )
-    assert result.stdout.decode().strip() == "[2, 1, 0]"
+    assert result.stdout.decode().strip() == "[1, 0, 2]"
