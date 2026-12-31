@@ -884,7 +884,7 @@ impl Expression {
         Ok(())
     }
 
-    /// A bare non-numeric column `x` is lowered into `C(x)` if its dtype is compatible
+    /// A bare text column `x` is lowered into `C(x)`
     fn lower(&self, data: &DataFrame) -> Result<Self, TransformError> {
         let terms = self
             .terms
@@ -1135,7 +1135,7 @@ impl Formulas {
         for formula in &self.formulas {
             formula.validate()?;
         }
-        // Lower bare non-numeric columns to categoricals
+        // Lower bare text columns to categoricals
         let lowered = self
             .formulas
             .iter()
