@@ -37,6 +37,10 @@ fn read_columns(data: &Bound<'_, PyAny>, names: &BTreeSet<PlSmallStr>) -> PyResu
     Ok(selected)
 }
 
+fn names(names: BTreeSet<PlSmallStr>) -> BTreeSet<String> {
+    names.into_iter().map(PlSmallStr::into_string).collect()
+}
+
 #[pyfunction]
 fn parse(formulas: &str) -> PyResult<Formulas> {
     formulars::parse(formulas)
@@ -78,6 +82,11 @@ impl Formula {
 
     fn __str__(&self) -> String {
         self.inner.to_string()
+    }
+
+    #[getter]
+    fn input_names(&self) -> BTreeSet<String> {
+        names(self.inner.input_names())
     }
 
     fn terms<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
@@ -146,6 +155,11 @@ impl Formulas {
         };
         let inner = inner.clone();
         Ok(Formula { inner })
+    }
+
+    #[getter]
+    fn input_names(&self) -> BTreeSet<String> {
+        names(self.inner.input_names())
     }
 
     #[pyo3(signature = (data, *, full_rank = true))]
@@ -281,6 +295,11 @@ impl FittedFormula {
     #[getter]
     fn formula(&self) -> String {
         self.inner.formula().to_string()
+    }
+
+    #[getter]
+    fn input_names(&self) -> BTreeSet<String> {
+        names(self.inner.input_names())
     }
 
     fn transform(&self, py: Python<'_>, data: &Bound<'_, PyAny>) -> PyResult<BuiltFormula> {
