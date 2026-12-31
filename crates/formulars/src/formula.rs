@@ -1642,12 +1642,10 @@ pub(crate) fn evaluate_terms(
             if let FactorKind::Variable(variable) = &factor.kind {
                 let name = variable.definition().name();
                 let column = data.column(name).map_err(TransformError::from)?;
-                if !column.dtype().is_bool() {
-                    validate_numeric_field(&Field::new(
-                        render_column_name(name).into(),
-                        column.dtype().clone(),
-                    ))?;
-                }
+                validate_numeric_field(&Field::new(
+                    render_column_name(name).into(),
+                    column.dtype().clone(),
+                ))?;
             }
         }
     }
@@ -2144,6 +2142,43 @@ mod tests {
                 let values = design.column(name).unwrap().f64().unwrap().to_vec();
                 let expected = [Some(expected[0]), Some(expected[1]), None];
                 assert_eq!(values, expected, "{source}");
+            }
+        }
+    }
+
+    #[test]
+    fn functions_read_booleans_as_zero_or_one() {
+        let booleans = polars::df!(
+            "b" => [Some(true), Some(false), Some(false), None],
+            "c" => [true, true, false, true],
+            "x" => [2.0, 3.0, 4.0, 5.0],
+        )
+        .unwrap();
+        let mut numbers = booleans.clone();
+        for name in ["b", "c"] {
+            let column = booleans.column(name).unwrap().cast(&DataType::Int64);
+            numbers.with_column(column.unwrap()).unwrap();
+        }
+        for source in [
+            "I(b*x)",
+            "I(b*c)",
+            "I(b + c)",
+            "I(1 - b)",
+            "I(b**2)",
+            "I(b/2)",
+            "exp(b)",
+            "sqrt(b)",
+            "scale(b)",
+            "center(b)",
+            "poly(b, 1)",
+            "log(exp(b))",
+        ] {
+            let [model, expected] = [&booleans, &numbers].map(|data| {
+                let model = fit(&format!("0 ~ {source} - 1"), data);
+                [design(&model), design(&model.transform(data).unwrap())]
+            });
+            for (design, expected) in model.iter().zip(&expected) {
+                assert!(design.equals_missing(expected), "{source}: {design}");
             }
         }
     }
