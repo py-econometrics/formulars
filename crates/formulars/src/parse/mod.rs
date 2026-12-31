@@ -619,8 +619,10 @@ impl ParseAtom for ast::Forbidden {
 
 impl ParseAtom for ast::WrittenTerm {
     fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
-        // Braces are transparent, so `{I(x)}` is `I(x)` and `{x}` is `x`
-        let marked = cursor.trim_start_matches(['{', ' ']).starts_with("I(");
+        // Braces are transparent, so `{(I(x))}` is `I(x)` and `{x}` is `x`
+        let marked = cursor
+            .trim_start_matches(|c: char| matches!(c, '{' | '(') || c.is_whitespace())
+            .starts_with("I(");
         alt((
             take_while(1.., is_identifier_character)
                 .verify(|name: &str| matches!(name, "0" | "1"))
@@ -1153,6 +1155,7 @@ mod tests {
             "x/I(x)",
             "I(x):{x}",
             "x:{ I(x) }",
+            "x:{\t(I(x))}",
             "i(g, x):x",
             "i(g, x):i(h, x)",
             "x:z:I(x)",
