@@ -783,7 +783,18 @@ fn parse_nested_formula_ast(cursor: &mut &str) -> ModalResult<ast::FormulaAst> {
     Ok(formula)
 }
 
-pub(crate) type ParseResult<'i, T> = Result<T, ParseError<&'i str, ContextError>>;
+pub type SyntaxError<'i> = ParseError<&'i str, ContextError>;
+pub(crate) type ParseResult<'i, T> = Result<T, SyntaxError<'i>>;
+
+/// The line and the character in it where parsing failed, both counted from 1
+pub fn error_position(error: &SyntaxError) -> (usize, usize) {
+    let parsed = &error.input()[..error.offset()];
+    let line_start = parsed.rfind('\n').map_or(0, |newline| newline + 1);
+    (
+        parsed.matches('\n').count() + 1,
+        parsed[line_start..].chars().count() + 1,
+    )
+}
 
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
     parse_many(std::iter::once(source))
@@ -1223,6 +1234,20 @@ mod tests {
             "[a ~ z]", "log(x", "x z",
         ] {
             assert!(parse_term(source).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn positions_count_lines_and_characters() {
+        for (source, position) in [
+            ("y x", (1, 3)),
+            ("y ~", (1, 4)),
+            ("y ~ (`収入` + )", (1, 13)),
+            ("y ~ x\n+ z z", (2, 5)),
+            ("y ~ x +\n", (2, 1)),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert_eq!(error_position(&error), position, "{source}");
         }
     }
 

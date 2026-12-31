@@ -61,6 +61,16 @@ def test_syntax_errors_raise_syntax_error(formulas):
         formulars.parse(formulas)
 
 
+@pytest.mark.parametrize(
+    ("formula", "line", "column"),
+    [("y ~ (`größe` + )", 1, 16), ("y ~ x\n+ z z", 2, 5)],
+)
+def test_syntax_errors_have_a_position(formula, line, column):
+    with pytest.raises(SyntaxError) as error:
+        formulars.parse(["y ~ x", formula])
+    assert (error.value.lineno, error.value.offset) == (line, column)
+
+
 def test_fit_and_transform_errors_raise_value_error(data):
     formulas = formulars.parse("y ~ x")
     models = formulas.fit(data)

@@ -978,14 +978,17 @@ fn value_error(error: impl ToString) -> PyErr {
     PyValueError::new_err(error.to_string())
 }
 
-fn syntax_error(error: impl ToString) -> PyErr {
-    PySyntaxError::new_err(error.to_string())
+/// Fills `lineno` and `offset`. The message already shows the line, so `text` stays empty
+fn syntax_error(error: formulars::SyntaxError) -> PyErr {
+    let (line, column) = formulars::error_position(&error);
+    let location = (None::<&str>, line, column, None::<&str>);
+    PySyntaxError::new_err((error.to_string(), location))
 }
 
 fn selection_error(error: SelectionError) -> PyErr {
     match &error {
         SelectionError::EmptySelection => value_error(error),
-        SelectionError::InvalidQuery(_) => syntax_error(error),
+        SelectionError::InvalidQuery(_) => PySyntaxError::new_err(error.to_string()),
         SelectionError::MissingRole(_) | SelectionError::MissingTerm(_) => {
             PyKeyError::new_err(error.to_string())
         }
