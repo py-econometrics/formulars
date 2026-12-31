@@ -7,7 +7,7 @@ use crate::selection::ColumnSelection;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
     IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
-    validate_numeric_field,
+    render_scalar, validate_numeric_field,
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
@@ -1303,6 +1303,27 @@ impl FactorContribution {
     pub fn render(&self) -> String {
         self.factor.render_with_key(self.key())
     }
+
+    /// Renders a level of `C` as `variable::level`, like `fixest`, and any other part in full
+    fn short_name(&self) -> String {
+        match (&self.factor.kind, self.key()) {
+            (
+                FactorKind::Call {
+                    transform: Transform::C(_),
+                    arguments,
+                },
+                ComponentKey::Scalar(level),
+            ) => {
+                let mut level = render_scalar(level);
+                // `:` separates the parts of a column
+                if level.contains([':', '`']) {
+                    level = format!("`{}`", level.replace('`', "``"));
+                }
+                format!("{}::{level}", arguments[0].render())
+            }
+            _ => self.render(),
+        }
+    }
 }
 
 impl ColumnMetadata {
@@ -1506,6 +1527,16 @@ pub struct FormulaColumn<'a> {
 impl<'a> FormulaColumn<'a> {
     pub fn name(&self) -> &'a str {
         &self.metadata.name
+    }
+
+    /// A name for display, such as `g::a:x` for ``C(g)[`a`]:x``. It leaves out the parameters of
+    /// `C`, so different columns can share it
+    pub fn short_name(&self) -> String {
+        if self.metadata.contributions.is_empty() {
+            return self.name().to_owned();
+        }
+        let parts = self.contributions().map(FactorContribution::short_name);
+        parts.collect::<Vec<_>>().join(":")
     }
 
     pub fn term(&self) -> &'a Term {
@@ -2028,6 +2059,34 @@ mod tests {
         for column in model.fitted().columns(Role::Independent).unwrap() {
             let parts = column.contributions().map(FactorContribution::render);
             assert_eq!(column.name(), parts.collect::<Vec<_>>().join(":"));
+        }
+    }
+
+    #[test]
+    fn short_names_write_levels_without_parameters() {
+        let data = polars::df!(
+            "x" => [1.0, 2.0, 4.0, 5.0],
+            "g" => ["a", "a", "b:x", "b:x"],
+            "h" => [1, 2, 1, 2],
+        )
+        .unwrap();
+        for (source, expected) in [
+            (
+                "1 + x + poly(x, 1)",
+                &["1", "x", "poly(x, degree=1, raw=false)[1]"][..],
+            ),
+            ("g - 1", &["g::a", "g::`b:x`"]),
+            ("i(g, x) - 1", &["g::a:x", "g::`b:x`:x"]),
+            ("C(g, omit='b:x'):C(h) - 1", &["g::a:h::1", "g::a:h::2"]),
+            ("C(h, bin={'c`d': [1, 2]}) - 1", &["h::`c``d`"]),
+            ("C(add(h, 1)) - 1", &["add(1, h)::2.0", "add(1, h)::3.0"]),
+            // Not unique
+            ("C(h) + C(h, omit=1) - 1", &["h::1", "h::2", "h::2"]),
+        ] {
+            let model = fit(&format!("0 ~ {source}"), &data);
+            let columns = model.fitted().columns(Role::Independent).unwrap();
+            let names = columns.map(|column| column.short_name());
+            assert_eq!(names.collect::<Vec<_>>(), expected, "{source}");
         }
     }
 

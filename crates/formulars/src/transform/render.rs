@@ -3,7 +3,7 @@ use polars::prelude::{AnyValue, Scalar};
 
 /// Renders `scalar` in full. Polars' `Display` abbreviates some types and depends on display
 /// settings, and its cast to strings doesn't support all types
-pub(super) fn render_scalar(scalar: &Scalar) -> String {
+pub(crate) fn render_scalar(scalar: &Scalar) -> String {
     match scalar.value().get_str() {
         Some(text) => text.to_owned(),
         None => render(scalar.value().clone()),
