@@ -184,6 +184,22 @@ impl FittedFixedEffect {
     pub fn levels(&self) -> &DataFrame {
         &self.levels
     }
+
+    /// The name of each level as a regressor, such as `` C(f)[`a`]:C(g)[`1`] ``
+    pub fn level_names(&self) -> Vec<String> {
+        let variables = self.effect.group.iter().map(Factor::categorical);
+        let variables = variables.zip(self.levels.columns()).collect::<Vec<_>>();
+        (0..self.levels.height())
+            .map(|row| {
+                let parts = variables.iter().map(|(variable, levels)| {
+                    let level = levels.get(row).expect("the row is in bounds");
+                    let level = Scalar::new(levels.dtype().clone(), level.into_static());
+                    variable.render_with_key(&ComponentKey::Scalar(level))
+                });
+                parts.collect::<Vec<_>>().join(":")
+            })
+            .collect()
+    }
 }
 
 /// A built fixed effect with observation codes, evaluated loadings, and fitted levels
@@ -477,6 +493,16 @@ impl Factor {
         }
     }
 
+    /// The factor as `C(factor)`
+    fn categorical(factor: &Arc<Self>) -> Arc<Self> {
+        Arc::new(Self {
+            kind: FactorKind::Call {
+                transform: Transform::C(Fit::Unfitted(CategoricalDefinition::new(None, None))),
+                arguments: vec![Arc::clone(factor)],
+            },
+        })
+    }
+
     /// Encodes a bare variable with a text column in `data` as `C(variable)`.
     fn lower(factor: &Arc<Self>, data: &DataFrame) -> Result<Arc<Self>, TransformError> {
         let FactorKind::Variable(variable) = &factor.kind else {
@@ -490,12 +516,7 @@ impl Factor {
             return Ok(Arc::clone(factor));
         }
 
-        Ok(Arc::new(Self {
-            kind: FactorKind::Call {
-                transform: Transform::C(Fit::Unfitted(CategoricalDefinition::new(None, None))),
-                arguments: vec![Arc::clone(factor)],
-            },
-        }))
+        Ok(Self::categorical(factor))
     }
 
     pub fn render(&self) -> String {

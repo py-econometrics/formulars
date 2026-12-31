@@ -875,6 +875,10 @@ impl FittedFixedEffect {
     fn levels(&self) -> PyDataFrame {
         PyDataFrame(self.inner.levels().clone())
     }
+
+    fn level_names(&self) -> Vec<String> {
+        self.inner.level_names()
+    }
 }
 
 #[pyclass(frozen, skip_from_py_object, module = "formulars")]
