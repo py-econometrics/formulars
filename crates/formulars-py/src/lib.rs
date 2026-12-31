@@ -11,9 +11,9 @@ use std::sync::Arc;
 mod _formulars {
     #[pymodule_export]
     use super::{
-        BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFormula,
-        FittedFormulas, FittedTerm, FixedEffect, Formula, FormulaColumn, Formulas, Role, Term,
-        TransformCall, TransformState, parse, parse_many,
+        BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution,
+        FittedFixedEffect, FittedFormula, FittedFormulas, FittedTerm, FixedEffect, Formula,
+        FormulaColumn, Formulas, Role, Term, TransformCall, TransformState, parse, parse_many,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -335,6 +335,13 @@ impl FittedFormula {
         let columns = self.inner.columns(role.into()).map_err(selection_error)?;
 
         PyTuple::new(py, columns.map(FormulaColumn::from).collect::<Vec<_>>())
+    }
+
+    #[getter]
+    fn fixed_effects<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let effects = self.inner.fixed_effects();
+        let effects = effects.map(|inner| FittedFixedEffect { inner });
+        PyTuple::new(py, effects.collect::<Vec<_>>())
     }
 
     fn terms<'py>(&self, py: Python<'py>, role: Role) -> PyResult<Bound<'py, PyTuple>> {
@@ -828,6 +835,31 @@ impl FixedEffect {
     #[getter]
     fn intercept(&self) -> bool {
         self.inner.intercept()
+    }
+}
+
+#[pyclass(frozen, skip_from_py_object, module = "formulars")]
+#[derive(Clone, Debug)]
+struct FittedFixedEffect {
+    inner: formulars::FittedFixedEffect,
+}
+
+#[pymethods]
+impl FittedFixedEffect {
+    fn __repr__(&self) -> String {
+        self.inner.effect().render()
+    }
+
+    #[getter]
+    fn effect(&self) -> FixedEffect {
+        FixedEffect {
+            inner: self.inner.effect().clone(),
+        }
+    }
+
+    #[getter]
+    fn levels(&self) -> PyDataFrame {
+        PyDataFrame(self.inner.levels().clone())
     }
 }
 
