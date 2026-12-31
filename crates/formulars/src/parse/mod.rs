@@ -1464,6 +1464,7 @@ mod tests {
             "bs(x, knots=[9007199254740993])",
             "bs(x, knots=[9223372036854775807])",
             "bs(x, lower_bound='a')",
+            "bs(x, lower_bound=9007199254740993)",
             "bs(x, extrapolation='no')",
             "bs(x, unknown=1)",
         ] {
