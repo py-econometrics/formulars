@@ -90,6 +90,12 @@ impl Formula {
         }
     }
 
+    fn first_stages(&self) -> Formulas {
+        Formulas {
+            inner: self.inner.first_stages(),
+        }
+    }
+
     #[getter]
     fn fixed_effects<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, self.fixed_effect_terms().collect::<Vec<_>>())

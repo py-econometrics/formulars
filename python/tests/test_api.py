@@ -102,6 +102,14 @@ def test_children_belong_to_a_role(data):
         assert len(parent.children(Role.Independent)) == 0
 
 
+def test_first_stages_are_formulas(data):
+    formula = formulars.parse("y ~ 1 + [x ~ z] | firm")[0]
+    stages = formula.first_stages()
+    assert [str(stage) for stage in stages] == ["x ~ z - 1 | firm"]
+    model = stages.fit(data)[0]
+    assert model.select(Role.Independent).design().columns == ["z"]
+
+
 def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
     formula = formulars.parse("y ~ x | firm:year[[z]]")[0]
     (effect,) = formula.fixed_effects
