@@ -176,7 +176,7 @@ def test_other_states_are_rejected(data):
     with pytest.raises(TypeError, match="expected a TransformState, received dict"):
         fit("y ~ f(x)", transform, data)
     with pytest.raises(TypeError, match="Series or DataFrame, received object"):
-        TransformState(value=object())
+        TransformState(value=object())  # ty: ignore[invalid-argument-type]
 
 
 def test_methods_are_rejected():

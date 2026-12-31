@@ -1,7 +1,8 @@
 """Type declarations for the native extension."""
 
-from collections.abc import Iterator, Sequence
-from typing import Any, ClassVar, Self, TypeAlias
+from collections.abc import Iterable, Iterator, Sequence
+from datetime import date, time, timedelta
+from typing import Any, ClassVar, Self, SupportsFloat, TypeAlias
 
 import polars
 
@@ -143,8 +144,21 @@ class TransformCall:
     @property
     def state(self) -> TransformState | None: ...
 
+# `SupportsFloat` and `Iterable` include the numbers and arrays of NumPy
+StateValue: TypeAlias = (
+    SupportsFloat
+    | str
+    | date
+    | time
+    | timedelta
+    | Iterable[Any]
+    | polars.Series
+    | polars.DataFrame
+    | None
+)
+
 class TransformState:
-    def __new__(cls, **values: Any) -> Self: ...
+    def __new__(cls, **values: StateValue) -> Self: ...
     def keys(self) -> tuple[str, ...]: ...
     def __getitem__(self, name: str) -> Any: ...
     def __iter__(self) -> Iterator[str]: ...
