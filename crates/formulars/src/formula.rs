@@ -1168,10 +1168,7 @@ impl Formulas {
     }
 }
 
-pub(crate) fn parse_one<'a>(
-    source: &'a str,
-    transforms: &UserTransforms,
-) -> ParseResult<'a, Formula> {
+pub fn parse_one<'a>(source: &'a str, transforms: &UserTransforms) -> ParseResult<'a, Formula> {
     let mut formulas = crate::parse_many([source], transforms)?;
     if formulas.len() == 1 {
         return Ok(formulas.formulas.pop().expect("exactly one formula"));
