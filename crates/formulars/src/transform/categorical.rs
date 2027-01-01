@@ -1,10 +1,11 @@
 use super::input::PreparedInput;
-use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError, call_name};
+use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
-use crate::formula::{Component, ComponentKey};
-use crate::parse::parse_scalar;
+use crate::formula::{Component, ComponentKey, Components};
+use crate::parse::{Input, parse_scalar};
+use crate::render::{render_label, render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
-use crate::transform::render::render_scalar;
+use crate::transform::user::UserTransforms;
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
 use polars::prelude::{
@@ -156,29 +157,6 @@ impl CategoricalDefinition {
         Ok(Self::new(selection, bins))
     }
 
-    fn levels_name(levels: &Levels) -> String {
-        match levels {
-            Levels::Scalar(level) => Self::value_name(level),
-            Levels::List(levels) => {
-                let names = levels.iter().map(Self::value_name).collect::<Vec<_>>();
-                format!("[{}]", names.join(", "))
-            }
-        }
-    }
-
-    fn value_name(value: &Scalar) -> String {
-        match value.value().get_str() {
-            Some(text) => Self::quoted(text),
-            None => render_scalar(value),
-        }
-    }
-
-    /// Quotes `text` with the quotes that it does not contain
-    fn quoted(text: &str) -> String {
-        let quote = if text.contains('\'') { '"' } else { '\'' };
-        format!("{quote}{text}{quote}")
-    }
-
     /// Converts a level named by `parameter` to the input dtype.
     ///
     /// String levels for categorical and enum inputs are resolved through the
@@ -207,7 +185,7 @@ impl CategoricalDefinition {
                 let code = mapping.get_cat(label.as_ref()).ok_or_else(|| {
                     TransformError::InvalidParameter(format!(
                         "`{parameter}` value {} is not among the fitted levels",
-                        Self::value_name(level),
+                        render_literal(level),
                     ))
                 })?;
 
@@ -244,7 +222,7 @@ impl CategoricalDefinition {
             _ => {
                 return Err(TransformError::InvalidParameter(format!(
                     "`{parameter}` value {} has dtype {source:?}, which is incompatible with input dtype {dtype:?}",
-                    Self::value_name(level),
+                    render_literal(level),
                 )));
             }
         };
@@ -254,7 +232,7 @@ impl CategoricalDefinition {
         {
             return Err(TransformError::InvalidParameter(format!(
                 "`{parameter}` value {} must be finite after conversion to the input dtype",
-                Self::value_name(level),
+                render_literal(level),
             )));
         }
 
@@ -278,7 +256,7 @@ impl CategoricalDefinition {
             .ok_or_else(|| {
                 TransformError::InvalidParameter(format!(
                     "`{parameter}` value {} is not among the fitted levels",
-                    Self::value_name(value),
+                    render_literal(value),
                 ))
             })
     }
@@ -302,7 +280,7 @@ impl CategoricalDefinition {
                         let (other_name, _) = &bins[other];
                         return Err(TransformError::InvalidParameter(format!(
                             "level {} is in bins '{other_name}' and '{name}'",
-                            Self::value_name(member),
+                            render_literal(member),
                         )));
                     }
                 }
@@ -313,9 +291,12 @@ impl CategoricalDefinition {
             if let Some(index) = (0..levels.len()).find(|&index| {
                 level_bins[index].is_none() && render_scalar(&fitted_levels[index]) == name.as_str()
             }) {
-                let level = Self::value_name(&fitted_levels[index]);
+                let level = render_literal(&fitted_levels[index]);
                 // Infinite floats and integers outside i64 don't parse
-                let hint = match parse_scalar.parse(&level) {
+                let hint = match parse_scalar.parse(Input {
+                    input: &level,
+                    state: UserTransforms::default(),
+                }) {
                     Ok(_) => format!("; add {level} to the bin"),
                     Err(_) => String::new(),
                 };
@@ -347,19 +328,15 @@ impl CategoricalDefinition {
 }
 
 impl TransformDefinition for CategoricalDefinition {
-    fn expands(&self) -> bool {
-        true
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(1)
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "C"
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         self.selection
             .iter()
             .map(|selection| {
@@ -376,37 +353,8 @@ impl TransformDefinition for CategoricalDefinition {
             .collect()
     }
 
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
-        // `bin` is applied before `omit`, `keep` or `ref`, so it is shown first
-        let bin_argument = self.bins.as_ref().map(|bins| {
-            let bins = bins
-                .iter()
-                .map(|(name, levels)| {
-                    format!("{}: {}", Self::quoted(name), Self::levels_name(levels))
-                })
-                .collect::<Vec<_>>();
-            format!("{}={{{}}}", Self::BIN_PARAMETER, bins.join(", "))
-        });
-        let selection_argument = self.selection.as_ref().map(|selection| {
-            let (name, levels) = selection.parameter();
-            format!("{name}={}", Self::levels_name(&levels))
-        });
-
-        call_name(
-            self.name(),
-            arguments
-                .iter()
-                .copied()
-                .chain(bin_argument.as_deref())
-                .chain(selection_argument.as_deref()),
-        )
-    }
-
-    fn render_key(&self, key: &ComponentKey) -> String {
-        let ComponentKey::Scalar(label) = key else {
-            unreachable!("the columns of a categorical have scalar keys");
-        };
-        format!("`{}`", render_scalar(label).replace('`', "``"))
+    fn render_label(&self, label: &Scalar) -> String {
+        render_label(label)
     }
 }
 
@@ -455,7 +403,7 @@ impl Definition<CategoricalState> for CategoricalDefinition {
                     if let EncodedColumn::Bin { name, .. } = &columns[column] {
                         return Err(TransformError::InvalidParameter(format!(
                             "`{parameter}` value {} is merged into bin '{name}'",
-                            Self::value_name(value),
+                            render_literal(value),
                         )));
                     }
                     column
@@ -637,15 +585,17 @@ impl CategoricalState {
         self.reference
     }
 
-    pub(super) fn components(&self) -> Vec<Component> {
-        let component = |(key, column): &(Scalar, EncodedColumn), kept| Component {
-            key: ComponentKey::Scalar(key.clone()),
-            levels: column.levels().to_vec(),
-            kept,
+    pub(super) fn components(&self) -> Components<Component> {
+        let component = |(key, column): &(Scalar, EncodedColumn), kept| {
+            let levels = column.levels().to_vec();
+            (
+                ComponentKey::Scalar(key.clone()),
+                Component { levels, kept },
+            )
         };
         let kept = self.kept.iter().map(|column| component(column, true));
         let omitted = self.omitted.iter().map(|column| component(column, false));
-        kept.chain(omitted).collect()
+        Components::Expanded(kept.chain(omitted).collect())
     }
 }
 
