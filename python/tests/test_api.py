@@ -198,6 +198,13 @@ def test_fixed_effects_keep_their_order(data):
     assert [names(effect.effect.group) for effect in effects] == groups
 
 
+def test_regressors_are_sorted_by_their_number_of_factors(data):
+    model = formulars.parse("y ~ x:z + z + x - 1").fit(data)[0]
+    assert model.formula == "y ~ z + x + x:z - 1"
+    for built in (model, model.transform(data)):
+        assert built.design().columns == ["y", "z", "x", "x:z"]
+
+
 def test_formula_that_reads_no_column_keeps_the_number_of_rows(data):
     (model,) = formulars.parse("0 ~ 1").fit(data)
 

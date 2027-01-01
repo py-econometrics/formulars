@@ -894,6 +894,13 @@ impl Expression {
         self
     }
 
+    /// Sorts terms by their number of factors, e.g. `a + b + a:b + c` as `a + b + c + a:b`.
+    /// Terms with the same number stay in order.
+    fn sort_by_size(mut self) -> Self {
+        self.terms.sort_by_key(|term| term.factors().len());
+        self
+    }
+
     fn render(&self) -> String {
         self.terms
             .iter()
@@ -1098,7 +1105,15 @@ impl Formula {
         let expressions = self
             .expressions
             .iter()
-            .map(|(&role, expression)| Ok((role, expression.lower(data)?)))
+            .map(|(&role, expression)| {
+                let lowered = expression.lower(data)?;
+                // Lowering can remove factors, such as one of `C(a):a`
+                let sorted = match role {
+                    Role::Independent => lowered.sort_by_size(),
+                    Role::Dependent | Role::FixedEffect => lowered,
+                };
+                Ok((role, sorted))
+            })
             .collect::<Result<_, TransformError>>()?;
 
         Ok(Self { expressions })
@@ -2121,6 +2136,31 @@ mod tests {
     }
 
     #[test]
+    fn regressors_are_sorted_by_their_number_of_factors() {
+        let data = polars::df!(
+            "y" => [1.0, 2.0, 3.0], "x" => [4.0, 6.0, 5.0], "z" => [7.0, 9.0, 8.0],
+            "w" => [2.0, 1.0, 4.0], "g" => ["a", "b", "a"], "h" => ["c", "c", "d"],
+        )
+        .unwrap();
+        for (source, expected) in [
+            ("y ~ x*z + w", "y ~ x + z + w + x:z"),
+            ("y ~ x:z + 1 + x", "y ~ x + x:z"),
+            ("y ~ x:z + w - 1", "y ~ w + x:z - 1"),
+            ("y ~ i(g, x) + z", "y ~ z + C(g):x"),
+            ("y ~ x + [w ~ x:z + z]", "y ~ x + [w ~ z + x:z]"),
+            // Terms with the same number stay in order, here `C(g)` and `x`
+            ("y ~ z + x", "y ~ z + x"),
+            ("y ~ C(g):g + x", "y ~ C(g) + x"),
+            // Other parts stay in order
+            ("x:z + y ~ w", "x:z + y ~ w"),
+            ("y ~ x | g:h + g", "y ~ x | g:h + g"),
+        ] {
+            let model = fit(source, &data);
+            assert_eq!(model.fitted().formula().to_string(), expected, "{source}");
+        }
+    }
+
+    #[test]
     fn fixed_effects_have_a_group_and_loadings() {
         let formula = formula("y ~ x | firm:year[[x]]");
         let effect = formula.fixed_effects().next().unwrap();
@@ -2191,7 +2231,7 @@ mod tests {
         for (source, expected) in [
             ("1 + `1`", &["1", "`1`"][..]),
             ("log(x) + `log(x)` - 1", &["log(x)", "`log(x)`"]),
-            ("x:z + `x:z` - 1", &["x:z", "`x:z`"]),
+            ("x:z + `x:z` - 1", &["`x:z`", "x:z"]),
             (
                 "pow(x, 1e18) + pow(x, 1.00001e18) - 1",
                 &["pow(x, 1e18)", "pow(x, 1.00001e18)"],
