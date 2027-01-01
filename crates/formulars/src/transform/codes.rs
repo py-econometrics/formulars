@@ -1,9 +1,9 @@
 use super::TransformError;
 use super::input::output_column_name;
 use polars::prelude::{
-    BooleanChunked, Column, DataFrame, DataType, Float64Chunked, IntoColumn, IntoLazy, JoinType,
-    MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series, UniqueKeepStrategy,
-    all_horizontal, col, dtype_cols, lit, when,
+    BooleanChunked, ChunkCompareEq, Column, DataFrame, DataType, Float64Chunked, IntoColumn,
+    IntoLazy, JoinType, MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series,
+    UniqueKeepStrategy, all_horizontal, col, dtype_cols, lit, when,
 };
 use polars_arrow::array::BooleanArray;
 use polars_arrow::bitmap::MutableBitmap;
@@ -41,6 +41,27 @@ pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<DataFrame> {
         .with_row_index(CODE_COLUMN, None)
         .with_columns([col(CODE_COLUMN).strict_cast(DataType::UInt32)])
         .collect()
+}
+
+/// Converts numbers to the `dtype` of the fitted levels
+///
+/// Floats convert between widths. A number without an equal one in `dtype`, such as 1.5 for integer
+/// levels, is no level and becomes null.
+pub(super) fn convert_numbers(input: &Column, dtype: &DataType) -> PolarsResult<Column> {
+    let source = input.dtype();
+    if source == dtype || !source.is_primitive_numeric() || !dtype.is_primitive_numeric() {
+        return Ok(input.clone());
+    }
+    let converted = input.cast(dtype)?;
+    if source.is_float() == dtype.is_float() {
+        return Ok(converted);
+    }
+    let restored = converted.cast(source)?;
+    let is_equal = restored
+        .as_materialized_series()
+        .equal(input.as_materialized_series())?;
+    let null = Column::full_null(input.name().clone(), input.len(), dtype);
+    converted.zip_with(&is_equal, &null)
 }
 
 pub(super) fn map_codes(frame: &DataFrame, mapping: &DataFrame) -> PolarsResult<Column> {
@@ -170,6 +191,7 @@ impl Codes {
         kept: impl ExactSizeIterator<Item = &'a [usize]>,
         omitted: impl ExactSizeIterator<Item = &'a [usize]>,
     ) -> PolarsResult<Self> {
+        let input = &convert_numbers(input, levels.dtype())?;
         let kept_count = kept.len() as u32;
         let count = kept_count + omitted.len() as u32;
         // Chaining numbers the kept columns before the omitted ones, so a kept column's code is its
