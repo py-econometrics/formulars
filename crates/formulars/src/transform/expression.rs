@@ -78,10 +78,6 @@ impl PartialEq for ExpressionTransform {
 }
 
 impl TransformDefinition for ExpressionTransform {
-    fn expands(&self) -> bool {
-        false
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         self.build.argument_count()
     }
@@ -97,7 +93,7 @@ impl TransformDefinition for ExpressionTransform {
         matches!(self.build, ExpressionBuilder::Commutative(_))
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         self.name
     }
 }
