@@ -20,10 +20,11 @@ pub trait StatelessTransform: Any + Debug + Send + Sync {
 
 pub trait StatefulTransform: Any + Debug + Send + Sync {
     fn fit(&self, call: &UserCall) -> Result<TransformState, UserError>;
+    /// Transforms the columns of the call, whose literals and keywords are only passed to `fit`
     fn transform(
         &self,
         state: &TransformState,
-        call: &UserCall,
+        columns: &[Column],
     ) -> Result<Components<Column>, UserError>;
 }
 
@@ -132,7 +133,14 @@ impl UserDefinition {
         let call = self.call(input);
         let output = match &self.transform {
             UserTransform::Stateless(transform) => transform.transform(&call),
-            UserTransform::Stateful(transform) => transform.transform(state, &call),
+            UserTransform::Stateful(transform) => {
+                let arguments = call.arguments.into_iter();
+                let columns = arguments.filter_map(|argument| match argument {
+                    UserArgument::Input(column) => Some(column),
+                    UserArgument::Literal(_) => None,
+                });
+                transform.transform(state, &columns.collect::<Vec<_>>())
+            }
         };
         let output = output.map_err(TransformError::User)?;
         let components = output.clone().map(|_| ());
@@ -445,12 +453,12 @@ pub(crate) mod tests {
         fn transform(
             &self,
             state: &TransformState,
-            call: &UserCall,
+            columns: &[Column],
         ) -> Result<Components<Column>, UserError> {
             let Some(StateValue::Scalar(largest)) = state.get("largest") else {
                 return Err("expected the state from `fit`".into());
             };
-            let share = input(call) / largest.value().extract::<f64>().unwrap();
+            let share = &columns[0] / largest.value().extract::<f64>().unwrap();
             Ok(Components::Single(share.fill_null(FillNullStrategy::Zero)?))
         }
     }
