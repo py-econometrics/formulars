@@ -875,7 +875,6 @@ mod tests {
             for (query, role) in [
                 ("x +", Role::Independent),
                 ("sw(x)", Role::Independent),
-                ("x:I(x)", Role::Independent),
                 ("g*g", Role::FixedEffect),
                 ("sw(g)", Role::FixedEffect),
             ] {

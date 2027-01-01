@@ -1,6 +1,4 @@
 use crate::formula::VaryingSlopes;
-use crate::{Factor, Term};
-use std::sync::Arc;
 
 pub(super) struct Permitted;
 pub(super) enum Forbidden {}
@@ -96,26 +94,6 @@ impl StepwiseOperator {
     }
 }
 
-/// A term and whether it was written as `I(...)`, because `I(x)` parses to `x`
-#[derive(PartialEq)]
-pub(super) struct WrittenTerm {
-    pub(super) term: Term,
-    pub(super) marked: bool,
-}
-
-impl WrittenTerm {
-    /// The factor whose square is lost in the product with `other`.
-    ///
-    /// Repeating a term as written is idempotent, and so is repeating a categorical factor.
-    fn lost_factor(&self, other: &Self) -> Option<&Arc<Factor>> {
-        if self == other {
-            return None;
-        }
-        let mut factors = self.term.factors().iter();
-        factors.find(|factor| !factor.is_categorical() && other.term.factors().contains(factor))
-    }
-}
-
 /// A layer of a formula expression.
 ///
 /// A layer is defined by its atomic operand and operators. It may also embed an inner layer,
@@ -126,10 +104,6 @@ pub(super) trait Layer {
     type Inner: Compose;
     type Annotation;
     type Stepwise: Permission;
-
-    fn written_term(_: &Self::Atom) -> Option<&WrittenTerm> {
-        None
-    }
 }
 
 /// An expression in layer `L` determining which variants can exist.
@@ -158,8 +132,6 @@ pub(super) enum ExpressionAst<L: Layer> {
 
 /// A description of how [`Layer`]s can be composed.
 pub(super) trait Compose: Sized {
-    /// The terms that a product with this expression multiplies
-    fn written_terms(&self) -> Vec<&WrittenTerm>;
     fn parenthesized(self) -> Self;
     fn negate(self) -> Result<Self, Self>;
     fn power(self, exponent: u32) -> Result<Self, Self>;
@@ -172,9 +144,6 @@ pub(super) trait Compose: Sized {
 }
 
 impl Compose for Forbidden {
-    fn written_terms(&self) -> Vec<&WrittenTerm> {
-        match *self {}
-    }
     fn parenthesized(self) -> Self {
         match self {}
     }
@@ -259,15 +228,11 @@ impl Operations for TermOperations {
 /// A formula with stepwise calls
 pub(super) enum SimpleFormula {}
 impl Layer for SimpleFormula {
-    type Atom = WrittenTerm;
+    type Atom = crate::Term;
     type Operators = FormulaOperations;
     type Inner = Forbidden;
     type Annotation = Forbidden;
     type Stepwise = Permitted;
-
-    fn written_term(atom: &WrittenTerm) -> Option<&WrittenTerm> {
-        Some(atom)
-    }
 }
 
 /// A formula including multistage child formulas
@@ -283,15 +248,11 @@ impl Layer for MultistageFormula {
 /// A simple formula without stepwise calls
 pub(super) enum SingleSimpleFormula {}
 impl Layer for SingleSimpleFormula {
-    type Atom = WrittenTerm;
+    type Atom = crate::Term;
     type Operators = FormulaOperations;
     type Inner = Forbidden;
     type Annotation = Forbidden;
     type Stepwise = Forbidden;
-
-    fn written_term(atom: &WrittenTerm) -> Option<&WrittenTerm> {
-        Some(atom)
-    }
 }
 
 /// A single term, such as `x`, `log(x)` or `x:z`
@@ -358,14 +319,6 @@ pub(super) struct FormulaAst {
 /// Implements the lifecycle of an [`ExpressionAst`]:
 /// atom -> operators -> embed -> annotate -> next layer ->
 impl<L: Layer> ExpressionAst<L> {
-    /// A factor whose square is lost in the product of `self` and `other`, as in `x:I(x)`
-    pub(super) fn lost_factor(&self, other: &Self) -> Option<&Arc<Factor>> {
-        let others = other.written_terms();
-        self.written_terms()
-            .into_iter()
-            .find_map(|term| others.iter().find_map(|other| term.lost_factor(other)))
-    }
-
     pub(super) fn embed(inner: L::Inner) -> Self {
         Self::Embedded(inner, None)
     }
@@ -387,26 +340,6 @@ impl<L: Layer> ExpressionAst<L> {
 
 /// [`Compose`] operators of an [`ExpressionAst`]
 impl<L: Layer> Compose for ExpressionAst<L> {
-    fn written_terms(&self) -> Vec<&WrittenTerm> {
-        match self {
-            Self::Atom(atom) => L::written_term(atom).into_iter().collect(),
-            Self::Embedded(inner, _) => inner.written_terms(),
-            Self::Add(_, Binary { left, right })
-            | Self::Interact(_, Binary { left, right })
-            | Self::InteractFully(_, Binary { left, right })
-            | Self::Nesting(_, Binary { left, right }) => {
-                [left.written_terms(), right.written_terms()].concat()
-            }
-            Self::Subtract(_, operands) => operands.left.written_terms(),
-            Self::Negate(_, _) => Vec::new(),
-            Self::Power(_, inner, _) | Self::Parenthesized(inner) => inner.written_terms(),
-            Self::Stepwise(_, _, first, rest) => std::iter::once(&**first)
-                .chain(rest)
-                .flat_map(Self::written_terms)
-                .collect(),
-        }
-    }
-
     fn parenthesized(self) -> Self {
         match self.into_inner() {
             Ok(inner) => Self::embed(inner.parenthesized()),

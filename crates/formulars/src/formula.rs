@@ -365,20 +365,7 @@ impl Factor {
         }
     }
 
-    /// Whether the factor is known to have a single column before it is fitted
-    pub(crate) fn has_one_column(&self) -> bool {
-        match &self.kind {
-            FactorKind::Literal(_) | FactorKind::Variable(_) => true,
-            FactorKind::Call { transform, .. } => {
-                matches!(
-                    transform,
-                    Transform::Expression(_) | Transform::Standardize(_)
-                )
-            }
-        }
-    }
-
-    pub(crate) fn is_categorical(&self) -> bool {
+    fn is_categorical(&self) -> bool {
         matches!(
             self.kind,
             FactorKind::Call {
