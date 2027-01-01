@@ -1,6 +1,7 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 
-from . import _formulars
+import polars
+
 from ._formulars import (
     BuiltFixedEffect,
     BuiltFormula,
@@ -41,11 +42,18 @@ __all__ = [
 ]
 
 
-def parse(formulas: str | Sequence[str]) -> Formulas:
+def parse(
+    formulas: str | Sequence[str],
+    *,
+    transforms: Mapping[str, Callable[..., polars.Series | polars.DataFrame]]
+    | None = None,
+) -> Formulas:
+    """Parse formulas, which can call `transforms` by name.
+
+    A function should only depend on its arguments. If it reads a global variable that
+    changes later, predictions change too. Pass the value in the formula instead:
+    `f(x, scale=2)`. Rows with equal arguments must get equal values.
+    """
     if isinstance(formulas, str):
-        return _formulars.parse(formulas)
-
-    if isinstance(formulas, (bytes, bytearray)):
-        raise TypeError("expected a formula string or an iterable of strings")
-
-    return _formulars.parse_many(formulas)
+        formulas = [formulas]
+    return Formulas(formulas, dict(transforms or {}))

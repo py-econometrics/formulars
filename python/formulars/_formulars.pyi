@@ -1,7 +1,7 @@
 """Type declarations for the native extension."""
 
-from collections.abc import Iterator, Sequence
-from typing import ClassVar, TypeAlias
+from collections.abc import Callable, Iterator, Sequence
+from typing import ClassVar, Self, TypeAlias
 
 import polars
 
@@ -24,6 +24,11 @@ class Formula:
     def fixed_effect(self, name: str) -> FixedEffect: ...
 
 class Formulas:
+    def __new__(
+        cls,
+        formulas: Sequence[str],
+        transforms: dict[str, Callable[..., polars.Series | polars.DataFrame]],
+    ) -> Self: ...
     def __len__(self) -> int: ...
     def __getitem__(self, index: int | str) -> Formula: ...
     def fit(
@@ -149,6 +154,3 @@ class Role:
     Dependent: ClassVar[Role]
     Independent: ClassVar[Role]
     FixedEffect: ClassVar[Role]
-
-def parse(formulas: str) -> Formulas: ...
-def parse_many(formulas: Sequence[str]) -> Formulas: ...

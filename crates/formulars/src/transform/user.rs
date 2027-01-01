@@ -6,13 +6,14 @@ use crate::render::render_label;
 use crate::{Components, Formula, Term};
 use polars::prelude::{Column, DataFrame, Scalar};
 use serde::{Deserialize, Serialize};
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::sync::Arc;
 
 pub type UserError = Box<dyn std::error::Error + Send + Sync>;
 
-pub trait StatelessTransform: Debug + Send + Sync {
+pub trait StatelessTransform: Any + Debug + Send + Sync {
     fn transform(&self, call: &UserCall) -> Result<Components<Column>, UserError>;
 }
 
