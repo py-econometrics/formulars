@@ -387,20 +387,23 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn labels_are_only_encoded_explicitly() {
+    fn booleans_are_zero_or_one_unless_encoded() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let above_one: Call = |call| {
             let above_one = input(call).f64().unwrap().gt(1.0);
             Ok(Components::Single(above_one.into_column()))
         };
-        for source in ["f(x)", "f(x):x"] {
-            let error = columns(source, above_one, &data, &data).unwrap_err();
-            let expected = "column `f(x)`: expected a primitive numeric dtype, received bool";
-            assert_eq!(error.to_string(), expected);
+        for (source, expected) in [
+            ("f(x)", df!("f(x)" => [0.0, 1.0])),
+            ("f(x):x", df!("f(x):x" => [0.0, 2.0])),
+            (
+                "C(f(x))",
+                df!("C(f(x))[`False`]" => [true, false], "C(f(x))[`True`]" => [false, true]),
+            ),
+        ] {
+            let columns = columns(source, above_one, &data, &data).unwrap();
+            assert_same(&columns, expected);
         }
-        let columns = columns("C(f(x))", above_one, &data, &data).unwrap();
-        let expected = df!("C(f(x))[`False`]" => [true, false], "C(f(x))[`True`]" => [false, true]);
-        assert_same(&columns, expected);
     }
 
     #[test]

@@ -7,7 +7,7 @@ use crate::transform::user::UserTransforms;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
     IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
-    validate_numeric_field,
+    numeric_column,
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
@@ -504,7 +504,7 @@ impl Factor {
         }
     }
 
-    /// Encodes a bare variable with a non-numeric column in `data` as `C(variable)`.
+    /// Encode string, categorical or enum variable as `C(variable)`
     fn lower(factor: &Arc<Self>, data: &DataFrame) -> Result<Arc<Self>, TransformError> {
         let FactorKind::Variable(variable) = &factor.kind else {
             return Ok(Arc::clone(factor));
@@ -512,7 +512,7 @@ impl Factor {
         let column = data.column(variable.definition().name())?;
         if !matches!(
             column.dtype(),
-            DataType::String | DataType::Categorical(..) | DataType::Enum(..) | DataType::Boolean
+            DataType::String | DataType::Categorical(..) | DataType::Enum(..)
         ) {
             return Ok(Arc::clone(factor));
         }
@@ -936,7 +936,7 @@ impl Expression {
         Ok(())
     }
 
-    /// A bare non-numeric column `x` is lowered into `C(x)` if its dtype is compatible
+    /// Lowers each factor as in [`Factor::lower`]
     fn lower(&self, data: &DataFrame) -> Result<Self, TransformError> {
         let terms = self
             .terms
@@ -1235,7 +1235,7 @@ impl Formulas {
         for formula in &self.formulas {
             formula.validate()?;
         }
-        // Lower bare non-numeric columns to categoricals
+        // Lower bare string, categorical and enum columns to `C`
         let lowered = self
             .formulas
             .iter()
@@ -1455,8 +1455,11 @@ impl BuiltFactor {
     pub(crate) fn columns(&self, positions: &BTreeSet<usize>) -> Result<Vec<Column>, ModelError> {
         let values = self.output.values();
         let Some(codes) = self.output.codes() else {
-            let columns = positions.iter().map(|&position| values[position].clone());
-            return Ok(columns.collect());
+            let columns = positions
+                .iter()
+                .map(|&position| &values[position])
+                .map(|column| numeric_column(column.name(), column));
+            return call_result(&self.fitted.factor, columns.collect::<Result<_, _>>());
         };
         let mut built = self.built.lock().expect("building doesn't panic");
         let missing = positions
@@ -1814,7 +1817,7 @@ pub(crate) fn evaluate_terms(
     // Plain columns of labels are already encoded, and other factors need an explicit `C`
     for factor in terms.iter().flat_map(|term| term.factors()) {
         for column in lookup_factor(&factors, factor).values() {
-            validate_numeric_field(&column.field())?;
+            numeric_column(column.name(), column)?;
         }
     }
     Ok(BuiltFactors { factors, valid })
@@ -2366,7 +2369,7 @@ mod tests {
     }
 
     #[test]
-    fn text_and_boolean_columns_are_categorical() {
+    fn string_categorical_and_enum_columns_are_encoded() {
         let categories = Categories::random("test".into(), CategoricalPhysical::U32);
         let ordered = FrozenCategories::new(["a", "b"]).unwrap();
         let text = Column::new("g".into(), ["b", "a"]);
@@ -2375,7 +2378,6 @@ mod tests {
             text.cast(&DataType::from_categories(categories)).unwrap(),
             text.cast(&DataType::from_frozen_categories(ordered))
                 .unwrap(),
-            Column::new("g".into(), [true, false]),
         ] {
             let data = polars::df!("x" => [2.0, 3.0])
                 .unwrap()
@@ -2383,6 +2385,31 @@ mod tests {
                 .unwrap();
             let model = fit("0 ~ g:x + [x ~ g]", &data);
             assert_eq!(model.formula(), &formula("0 ~ C(g):x + [x ~ C(g)]"));
+        }
+    }
+
+    #[test]
+    fn boolean_columns_are_zero_or_one() {
+        let data = polars::df!(
+            "b" => [Some(true), Some(false), None],
+            "x" => [2.0, 3.0, 4.0],
+            "g" => ["a", "b", "b"],
+        )
+        .unwrap();
+        for (source, name, expected) in [
+            ("b ~ x", "b", [1.0, 0.0]),
+            ("0 ~ b", "b", [1.0, 0.0]),
+            ("0 ~ b + C(b) | b", "b", [1.0, 0.0]),
+            ("0 ~ b:x", "b:x", [2.0, 0.0]),
+            ("0 ~ i(g, b)", "C(g)[`a`]:b", [1.0, 0.0]),
+        ] {
+            let model = fit(source, &data);
+            let new = model.transform(&data).unwrap();
+            for design in [model.design().unwrap(), new.design().unwrap()] {
+                let values = design.column(name).unwrap().f64().unwrap().to_vec();
+                let expected = [Some(expected[0]), Some(expected[1]), None];
+                assert_eq!(values, expected, "{source}");
+            }
         }
     }
 

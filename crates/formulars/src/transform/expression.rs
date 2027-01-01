@@ -1,9 +1,7 @@
-use super::input::{PreparedInput, output_column_name, validate_numeric_field};
+use super::input::{PreparedInput, output_column_name};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use polars::error::PolarsError;
-use polars::prelude::{
-    ChunkApply, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy, col, lit,
-};
+use polars::prelude::{ChunkApply, DataFrame, DataType, Expr, IntoColumn, IntoLazy, col, lit};
 
 #[derive(Clone, Copy, Debug)]
 enum ExpressionBuilder {
@@ -44,25 +42,6 @@ impl ExpressionBuilder {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum InputPolicy {
-    NumericFloat64,
-}
-
-impl InputPolicy {
-    fn validate(self, input: &Field) -> Result<(), TransformError> {
-        match self {
-            Self::NumericFloat64 => validate_numeric_field(input),
-        }
-    }
-
-    fn prepare(self, input: Expr) -> Expr {
-        match self {
-            Self::NumericFloat64 => input.cast(DataType::Float64),
-        }
-    }
-}
-
 /// A stateless transform transformed using a Polars expression builder.
 ///
 /// Builders must produce exactly one value per input row, preserving row
@@ -73,7 +52,6 @@ impl InputPolicy {
 #[derive(Clone, Debug)]
 pub(crate) struct ExpressionTransform {
     name: &'static str,
-    input_policy: InputPolicy,
     build: ExpressionBuilder,
 }
 
@@ -118,74 +96,62 @@ fn map_values(input: Expr, function: fn(f64) -> f64) -> Expr {
 impl ExpressionTransform {
     pub(crate) const LOG: Self = Self {
         name: "log",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(|x| x.log(lit(std::f64::consts::E))),
     };
 
     // `Expr::log` divides two logarithms, so that `log10(1000)` would be 2.9999999999999996
     pub(crate) const LOG2: Self = Self {
         name: "log2",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(|x| map_values(x, f64::log2)),
     };
 
     pub(crate) const LOG10: Self = Self {
         name: "log10",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(|x| map_values(x, f64::log10)),
     };
 
     pub(crate) const LOG1P: Self = Self {
         name: "log1p",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(Expr::log1p),
     };
 
     pub(crate) const EXP: Self = Self {
         name: "exp",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(Expr::exp),
     };
 
     pub(crate) const SQRT: Self = Self {
         name: "sqrt",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(Expr::sqrt),
     };
 
     pub(crate) const ABS: Self = Self {
         name: "abs",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::UnaryFunction(|x| map_values(x, f64::abs)),
     };
 
     pub(crate) const ADD: Self = Self {
         name: "add",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Operator(Grouping::Commutative, |x, z| x + z),
     };
 
     pub(crate) const SUB: Self = Self {
         name: "sub",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Operator(Grouping::Left, |x, z| x - z),
     };
 
     pub(crate) const MUL: Self = Self {
         name: "mul",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Operator(Grouping::Commutative, |x, z| x * z),
     };
 
     pub(crate) const DIV: Self = Self {
         name: "div",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Operator(Grouping::Left, |x, z| x / z),
     };
 
     pub(crate) const POW: Self = Self {
         name: "pow",
-        input_policy: InputPolicy::NumericFloat64,
         build: ExpressionBuilder::Operator(Grouping::Binary, |x, z| x.pow(z)),
     };
 
@@ -193,21 +159,14 @@ impl ExpressionTransform {
         matches!(self.build, ExpressionBuilder::Operator(..))
     }
 
-    fn validate_inputs(&self, inputs: &PreparedInput) -> Result<(), TransformError> {
-        for field in &inputs.fields {
-            self.input_policy.validate(field)?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn transform(&self, inputs: &PreparedInput) -> Result<DataFrame, TransformError> {
-        self.validate_inputs(inputs)?;
-        let frame = inputs.frame.clone();
+        let frame = inputs.to_numeric()?.frame;
         let height = frame.height();
+        // Integer arithmetic would truncate `1 / 2` and overflow
         let expressions = frame
             .columns()
             .iter()
-            .map(|column| self.input_policy.prepare(col(column.name().clone())))
+            .map(|column| col(column.name().clone()).cast(DataType::Float64))
             .collect::<Vec<_>>();
         let expression = self.build.build(&expressions).alias(output_column_name(0));
         let output = frame.lazy().select([expression]).collect()?;

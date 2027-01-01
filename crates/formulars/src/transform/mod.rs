@@ -16,7 +16,7 @@ pub(crate) use expression::ExpressionTransform;
 pub(crate) use grouped::GroupedTransform;
 pub use input::ArgumentCount;
 use input::PreparedInput;
-pub(crate) use input::validate_numeric_field;
+pub(crate) use input::numeric_column;
 pub(crate) use integer::IntegerEncodingDefinition;
 pub(crate) use interaction::{InteractionDefinition, InteractionState};
 pub(crate) use polynomial::PolynomialDefinition;
@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn numeric_functions_reject_other_types() {
         let x = Column::new("x".into(), [1, 0]);
-        for dtype in [DataType::String, DataType::Boolean, DataType::Date] {
+        for dtype in [DataType::String, DataType::Date] {
             let z = Column::new("z".into(), [1.0, 2.0]);
             let data = DataFrame::new(2, vec![x.cast(&dtype).unwrap(), z]).unwrap();
             for source in [
@@ -491,6 +491,55 @@ mod tests {
                 let result = models.fit(&data, crate::ColumnSelection::All);
                 assert!(result.is_err(), "{source} of {dtype}");
             }
+        }
+    }
+
+    #[test]
+    fn numeric_functions_read_booleans_as_zero_or_one() {
+        let booleans = polars::df!(
+            "b" => [Some(true), Some(false), Some(false), None],
+            "x" => [2.0, 3.0, 4.0, 5.0],
+        )
+        .unwrap();
+        let mut numbers = booleans.clone();
+        let b = booleans.column("b").unwrap().cast(&DataType::Float64);
+        numbers.with_column(b.unwrap()).unwrap();
+        for source in [
+            "exp(b)",
+            "sub(1, b)",
+            "mul(b, x)",
+            "center(b)",
+            "scale(b)",
+            "poly(b, 1)",
+            "poly(b, 1, raw=true)",
+        ] {
+            let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
+            let [design, expected] = [&booleans, &numbers].map(|data| {
+                let models = models.fit(data, crate::ColumnSelection::All).unwrap();
+                let new = models.fitted().transform(data).unwrap();
+                [&models, &new].map(|models| models.iter().next().unwrap().design().unwrap())
+            });
+            for (design, expected) in design.iter().zip(&expected) {
+                assert!(design.equals_missing(expected), "{source}: {design}");
+            }
+        }
+    }
+
+    #[test]
+    fn integer_arithmetic_is_done_in_floats() {
+        let data = polars::df!("x" => [1_u8, 200], "z" => [2_u8, 100], "n" => [-1, -1]).unwrap();
+        for (source, expected) in [
+            ("div(x, z)", [0.5, 2.0]),
+            ("sub(x, z)", [-1.0, 100.0]),
+            ("add(x, z)", [3.0, 300.0]),
+            ("mul(x, z)", [2.0, 20_000.0]),
+            ("pow(z, n)", [0.5, 0.01]),
+        ] {
+            let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
+            let models = models.fit(&data, crate::ColumnSelection::All).unwrap();
+            let design = models.iter().next().unwrap().design().unwrap();
+            let values = design.columns()[0].f64().unwrap().to_vec();
+            assert_eq!(values, expected.map(Some), "{source}");
         }
     }
 
