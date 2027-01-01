@@ -495,6 +495,24 @@ mod tests {
     }
 
     #[test]
+    fn integer_arithmetic_is_done_in_floats() {
+        let data = polars::df!("x" => [1_u8, 200], "z" => [2_u8, 100], "n" => [-1, -1]).unwrap();
+        for (source, expected) in [
+            ("div(x, z)", [0.5, 2.0]),
+            ("sub(x, z)", [-1.0, 100.0]),
+            ("add(x, z)", [3.0, 300.0]),
+            ("mul(x, z)", [2.0, 20_000.0]),
+            ("pow(z, n)", [0.5, 0.01]),
+        ] {
+            let models = crate::parse(&format!("0 ~ {source} - 1")).unwrap();
+            let models = models.fit(&data, crate::ColumnSelection::All).unwrap();
+            let design = models.iter().next().unwrap().design().unwrap();
+            let values = design.columns()[0].f64().unwrap().to_vec();
+            assert_eq!(values, expected.map(Some), "{source}");
+        }
+    }
+
+    #[test]
     fn functions_reject_a_wrong_number_of_arguments() {
         let data = polars::df!("x" => [1.0, 2.0], "z" => [2.0, 1.0]).unwrap();
         for source in [
