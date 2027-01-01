@@ -1,6 +1,7 @@
 use super::input::{PreparedInput, output_column_name, validate_numeric_field};
-use super::{ArgumentCount, ParameterValue, TransformDefinition, call_name};
-use crate::{ComponentKey, TransformError};
+use super::{ArgumentCount, ParameterValue, TransformDefinition};
+use crate::render::render_call;
+use crate::{ComponentKey, Components, TransformError};
 use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, Scalar};
 use std::collections::BTreeMap;
 
@@ -13,39 +14,36 @@ pub(crate) struct GroupedTransform {
 }
 
 impl TransformDefinition for GroupedTransform {
-    fn name(&self) -> &'static str {
-        "G"
-    }
-
-    fn expands(&self) -> bool {
-        true
+    fn name(&self) -> &str {
+        Self::NAME
     }
 
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(1 + self.loadings)
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         BTreeMap::from([(
             Self::INTERCEPT_PARAMETER,
             ParameterValue::Scalar(Scalar::from(self.intercept)),
         )])
     }
 
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
         if self.intercept {
-            let intercept = format!("{}=true", Self::INTERCEPT_PARAMETER);
-            call_name(
+            let intercept = format!("{}=True", Self::INTERCEPT_PARAMETER);
+            render_call(
                 self.name(),
                 arguments.iter().copied().chain([intercept.as_str()]),
             )
         } else {
-            call_name(self.name(), arguments.iter().copied())
+            render_call(self.name(), arguments.iter().copied())
         }
     }
 }
 
 impl GroupedTransform {
+    pub(crate) const NAME: &'static str = "G";
     const INTERCEPT_PARAMETER: &'static str = "intercept";
     const GROUP_KEY: &'static str = "group";
     const LOADING_KEY: &'static str = "loading";
@@ -75,7 +73,7 @@ impl GroupedTransform {
         Ok((&group[0], loadings))
     }
 
-    pub(crate) fn components(&self) -> Vec<ComponentKey> {
+    pub(crate) fn components(&self) -> Components<()> {
         let group = ComponentKey::Scalar(Scalar::from(PlSmallStr::from_static(Self::GROUP_KEY)));
         let loadings = (1..=self.loadings).map(|position| {
             ComponentKey::Tuple(vec![
@@ -83,7 +81,8 @@ impl GroupedTransform {
                 ComponentKey::Scalar(Scalar::from(position as u64)),
             ])
         });
-        std::iter::once(group).chain(loadings).collect()
+        let keys = std::iter::once(group).chain(loadings);
+        Components::Expanded(keys.map(|key| (key, ())).collect())
     }
 
     pub(crate) fn transform(&self, inputs: &PreparedInput) -> Result<DataFrame, TransformError> {
