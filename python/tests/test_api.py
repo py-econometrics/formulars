@@ -30,9 +30,9 @@ def names(factors: tuple[formulars.Factor, ...]) -> list[str | None]:
 @pytest.mark.parametrize(
     ("formulas", "expected"),
     [
-        ("y ~ x", ["y ~ 1 + x"]),
-        (["y ~ x", "y ~ z"], ["y ~ 1 + x", "y ~ 1 + z"]),
-        (("y ~ x", "y ~ z"), ["y ~ 1 + x", "y ~ 1 + z"]),
+        ("y ~ x", ["y ~ x"]),
+        (["y ~ x", "y ~ z"], ["y ~ x", "y ~ z"]),
+        (("y ~ x", "y ~ z"), ["y ~ x", "y ~ z"]),
         ([], []),
     ],
 )
@@ -65,9 +65,9 @@ def test_formulas_support_lookup_by_position_and_source(data):
     models = formulas.fit(data)
     assert len(formulas) == len(models) == 2
     for key in (1, -1, " y~z "):
-        assert str(formulas[key]) == models[key].formula == "y ~ 1 + z"
+        assert str(formulas[key]) == models[key].formula == "y ~ z"
     for key in (0, -2):
-        assert str(formulas[key]) == models[key].formula == "y ~ 1 + x"
+        assert str(formulas[key]) == models[key].formula == "y ~ x"
 
 
 @pytest.mark.parametrize(
@@ -95,7 +95,7 @@ def test_unfitted_terms_belong_to_a_role():
 
 
 def test_terms_name_the_columns_that_they_read():
-    formula = formulars.parse("y ~ log(x):C(`a b`) + I(z*z) | firm[w]")[0]
+    formula = formulars.parse("y ~ log(x):C(`a b`) + I(z*z) - 1 | firm[w]")[0]
     names = [term.input_names for term in formula.terms(Role.Independent)]
     assert names == [{"x", "a b"}, {"z"}]
     (term,) = formula.terms(Role.FixedEffect)
