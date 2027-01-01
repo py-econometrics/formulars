@@ -1,5 +1,5 @@
 use crate::fit::Definition;
-use crate::formula::ComponentKey;
+use crate::formula::{ComponentKey, Components};
 use crate::transform::input::{
     PreparedInput, argument_column_name, output_column_name, validate_numeric_field,
 };
@@ -50,20 +50,15 @@ impl PolynomialDefinition {
 
         Ok(Self { degree, raw })
     }
-    pub(super) fn components(&self) -> Vec<ComponentKey> {
-        (1..=self.degree)
-            .map(|basis_index| ComponentKey::Scalar(Scalar::from(basis_index as i64)))
-            .collect()
+    pub(super) fn components(&self) -> Components<()> {
+        let key = |basis_index| ComponentKey::Scalar(Scalar::from(basis_index as i64));
+        Components::Expanded((1..=self.degree).map(|index| (key(index), ())).collect())
     }
 }
 
 impl TransformDefinition for PolynomialDefinition {
     fn name(&self) -> &str {
         "poly"
-    }
-
-    fn expands(&self) -> bool {
-        true
     }
 
     fn argument_count(&self) -> ArgumentCount {

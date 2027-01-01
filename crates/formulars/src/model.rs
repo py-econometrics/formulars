@@ -635,7 +635,7 @@ mod tests {
             ComponentKey::Scalar(Scalar::from(PlSmallStr::from(value)))
         }
 
-        fn keys(source: &str, role: Role) -> Vec<Vec<ComponentKey>> {
+        fn keys(source: &str, role: Role) -> Vec<Vec<Option<ComponentKey>>> {
             let data = df!(
                 "y" => [1.0, 2.0, 3.0, 4.0], "x" => [2.0, 3.0, 5.0, 7.0],
                 "g" => ["a", "b", "c", "c"],
@@ -647,7 +647,7 @@ mod tests {
                 .map(|column| {
                     column
                         .contributions()
-                        .map(|part| part.key().clone())
+                        .map(|part| part.key().cloned())
                         .collect()
                 })
                 .collect()
@@ -659,19 +659,16 @@ mod tests {
             let bins = "y ~ C(g, bin={'ab': ['a', 'b']}):x - 1";
             assert_eq!(
                 keys(bins, Role::Independent),
-                [
-                    [text("ab"), ComponentKey::None],
-                    [text("c"), ComponentKey::None]
-                ]
+                [[Some(text("ab")), None], [Some(text("c")), None]]
             );
-            let basis = [1_i64, 2].map(|index| [ComponentKey::Scalar(Scalar::from(index))]);
+            let basis = [1_i64, 2].map(|index| [Some(ComponentKey::Scalar(Scalar::from(index)))]);
             assert_eq!(keys("y ~ poly(x, 2) - 1", Role::Independent), basis);
 
             let first = ComponentKey::Scalar(Scalar::from(1_u64));
             let loading = ComponentKey::Tuple(vec![text("loading"), first]);
             assert_eq!(
                 keys("y ~ 1 | g[x]", Role::FixedEffect),
-                [[text("group")], [loading]]
+                [[Some(text("group"))], [Some(loading)]]
             );
         }
 

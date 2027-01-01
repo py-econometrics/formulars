@@ -882,7 +882,10 @@ impl FactorContribution {
 
     #[getter]
     fn key(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        component_key_to_python(py, self.inner.key())
+        match self.inner.key() {
+            Some(key) => component_key_to_python(py, key),
+            None => Ok(py.None()),
+        }
     }
 }
 
@@ -963,7 +966,6 @@ fn scalar_to_python(py: Python<'_>, value: &Scalar) -> PyResult<Py<PyAny>> {
 
 fn component_key_to_python(py: Python<'_>, key: &formulars::ComponentKey) -> PyResult<Py<PyAny>> {
     match key {
-        formulars::ComponentKey::None => Ok(py.None()),
         formulars::ComponentKey::Scalar(value) => scalar_to_python(py, value),
         formulars::ComponentKey::Tuple(keys) => {
             let items = keys

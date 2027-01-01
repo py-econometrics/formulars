@@ -14,7 +14,7 @@ ParameterValue: TypeAlias = (
     | dict[str, ParameterValue]
 )
 ScalarValue: TypeAlias = bool | int | float | str | bytes | polars.Series
-ComponentKey: TypeAlias = ScalarValue | None | tuple[ComponentKey, ...]
+ComponentKey: TypeAlias = ScalarValue | tuple[ComponentKey, ...]
 
 class Formula:
     def terms(self, role: Role) -> tuple[Term, ...]: ...
@@ -143,7 +143,7 @@ class FactorContribution:
     @property
     def factor(self) -> Factor: ...
     @property
-    def key(self) -> ComponentKey: ...
+    def key(self) -> ComponentKey | None: ...
 
 class Role:
     Dependent: ClassVar[Role]

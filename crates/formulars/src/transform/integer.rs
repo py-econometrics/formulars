@@ -19,10 +19,6 @@ pub(crate) struct IntegerEncodingState {
 }
 
 impl TransformDefinition for IntegerEncodingDefinition {
-    fn expands(&self) -> bool {
-        false
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::AtLeast(1)
     }

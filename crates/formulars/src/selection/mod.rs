@@ -76,7 +76,7 @@ fn reference_levels(metadata: &ColumnMetadata) -> usize {
 #[derive(Default)]
 struct Variables<'a> {
     categorical: Vec<&'a Factor>,
-    opaque: Vec<(&'a Factor, &'a ComponentKey)>,
+    opaque: Vec<(&'a Factor, Option<&'a ComponentKey>)>,
 }
 
 impl<'a> Variables<'a> {

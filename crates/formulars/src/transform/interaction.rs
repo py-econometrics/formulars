@@ -163,12 +163,12 @@ impl TransformDefinition for InteractionDefinition {
         arguments.join(":").into()
     }
 
-    fn expands(&self) -> bool {
-        true
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(2)
+    }
+
+    fn accepts_expanding(&self) -> bool {
+        true
     }
 }
 
