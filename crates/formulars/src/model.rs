@@ -1153,6 +1153,21 @@ mod tests {
         }
 
         #[test]
+        fn rows_with_an_invalid_stateful_transform_are_left_out_of_outer_transforms() {
+            let data = df!(
+                "y" => [1.0, 2.0, 3.0, 4.0],
+                "x" => [1.0, 2.0, 3.0, 4.0],
+                "z" => [10.0, 20.0, 30.0, 1000.0],
+            )
+            .unwrap();
+            // `log(center(x))` is only finite in the last two rows
+            let model = fit("y ~ log(center(x)) + center(center(z))", &data);
+            let frame = model.design().unwrap();
+            let centered = frame.column("center(center(z))").unwrap().f64().unwrap();
+            assert_eq!(centered.to_vec(), [None, None, Some(-485.0), Some(485.0)]);
+        }
+
+        #[test]
         fn infinite_values_are_valid_as_levels_but_not_as_numbers() {
             let data = df!(
                 "y" => [1.0, 2.0, 3.0, 4.0],

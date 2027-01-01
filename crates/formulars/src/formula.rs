@@ -346,14 +346,20 @@ impl Factor {
         Some((arguments.first()?, categorical.state()?))
     }
 
-    fn is_stateless(&self) -> bool {
+    /// How many stateful transforms are nested in this factor, e.g., 2 for `scale(log(center(x)))`
+    fn stateful_depth(&self) -> usize {
         match &self.kind {
-            FactorKind::Literal(_) | FactorKind::Variable(_) => true,
+            FactorKind::Literal(_) | FactorKind::Variable(_) => 0,
             FactorKind::Call {
                 transform,
                 arguments,
             } => {
-                transform.is_stateless() && arguments.iter().all(|argument| argument.is_stateless())
+                arguments
+                    .iter()
+                    .map(|argument| argument.stateful_depth())
+                    .max()
+                    .unwrap_or(0)
+                    + usize::from(!transform.is_stateless())
             }
         }
     }
@@ -1648,6 +1654,8 @@ fn schedule_factors<'a>(terms: &[&'a Term]) -> Vec<&'a Arc<Factor>> {
             scheduled.push(factor);
         }
     }
+    // Sort by depth of stateful transform nesting
+    scheduled.sort_by_key(|factor| factor.stateful_depth());
     scheduled
 }
 
@@ -1672,16 +1680,13 @@ pub(crate) fn evaluate_terms(
         .flat_map(|call| call.inputs)
         .chain(terms.iter().filter_map(|term| term.source()))
         .collect::<Vec<_>>();
-    let (stateless, stateful): (Vec<_>, Vec<_>) = scheduled
-        .into_iter()
-        .partition(|factor| factor.is_stateless());
 
-    // Stateful transforms are only fitted on rows that are valid in every stateless factor
+    // Stateful transforms are only fitted on rows that are valid in every factor of a lower depth
     let mut factors = Vec::new();
     let mut valid = Bitmap::new_with_value(true, data.height());
-    for scheduled in [&stateless, &stateful] {
+    for same_depth in scheduled.chunk_by(|a, b| a.stateful_depth() == b.stateful_depth()) {
         let evaluated = factors.len();
-        factors = evaluate_factors(scheduled, factors, data, mode)?;
+        factors = evaluate_factors(same_depth, factors, data, mode)?;
         if let Some(rows) = valid_rows(&factors[evaluated..], &must_be_finite)? {
             for factor in &mut factors {
                 factor.output.nullify_rows(&rows);
