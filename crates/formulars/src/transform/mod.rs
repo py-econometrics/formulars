@@ -6,9 +6,9 @@ mod input;
 mod integer;
 mod interaction;
 mod polynomial;
-mod render;
 mod standardize;
 pub mod state;
+pub(crate) mod user;
 
 pub(crate) use categorical::{CategoricalDefinition, CategoricalState};
 pub(crate) use codes::Codes;
@@ -24,9 +24,12 @@ pub(crate) use standardize::StandardizeDefinition;
 use standardize::StandardizeState;
 pub use state::{StateValue, TransformState};
 use std::collections::BTreeMap;
+pub(crate) use user::UserDefinition;
+use user::{UserError, UserState, UserTransform};
 
 use crate::fit::{Fit, Mode};
-use crate::formula::{Component, ComponentKey};
+use crate::formula::{Component, ComponentKey, Components};
+use crate::render::{render_call, render_parameter_value};
 pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
 use crate::transform::state::ExportState;
@@ -34,11 +37,6 @@ use polars::error::PolarsError;
 use polars::prelude::{Column, DataFrame, IntoColumn, PlSmallStr, Scalar};
 use polars_arrow::bitmap::Bitmap;
 use rmp_serde::{decode, encode};
-
-fn call_name<'a>(name: &str, arguments: impl IntoIterator<Item = &'a str>) -> PlSmallStr {
-    let arguments = arguments.into_iter().collect::<Vec<_>>().join(", ");
-    format!("{name}({arguments})").into()
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParameterValue {
@@ -95,6 +93,10 @@ impl FactorData {
 }
 
 fn nullify_rows(column: &Column, valid: &Bitmap) -> Column {
+    if column.null_count() == valid.unset_bits() {
+        // Every invalid row is already null in the column
+        return column.clone();
+    }
     let series = column.as_materialized_series();
     let validity = match series.rechunk_validity() {
         Some(validity) => &validity & valid,
@@ -130,29 +132,33 @@ pub(crate) enum Transform {
     F(Fit<IntegerEncodingDefinition, IntegerEncodingState>),
     G(GroupedTransform),
     Interaction(Fit<InteractionDefinition, InteractionState>),
+    User(Fit<UserDefinition, UserState>),
 }
 
 pub(crate) trait TransformDefinition {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
 
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
-        call_name(self.name(), arguments.iter().copied())
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
+        let keywords = self
+            .parameters()
+            .iter()
+            .map(|(name, value)| format!("{name}={}", render_parameter_value(value)))
+            .collect::<Vec<_>>();
+        let keywords = keywords.iter().map(String::as_str);
+        render_call(self.name(), arguments.iter().copied().chain(keywords))
     }
 
-    fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
-        let call = self.call_name(arguments);
+    fn column_name(&self, arguments: &[&str], key: Option<&ComponentKey>) -> PlSmallStr {
+        let rendered = self.render(arguments);
         match key {
-            ComponentKey::None => call,
-            key => format!("{call}[{}]", self.render_key(key)).into(),
+            None => rendered,
+            Some(key) => format!("{rendered}[{}]", self.render_key(key)).into(),
         }
     }
 
     fn render_key(&self, key: &ComponentKey) -> String {
         match key {
-            ComponentKey::None => {
-                unreachable!("only the keys of expanding transforms are rendered")
-            }
-            ComponentKey::Scalar(value) => value.as_any_value().str_value().into_owned(),
+            ComponentKey::Scalar(label) => self.render_label(label),
             ComponentKey::Tuple(parts) => parts
                 .iter()
                 .map(|part| self.render_key(part))
@@ -161,7 +167,9 @@ pub(crate) trait TransformDefinition {
         }
     }
 
-    fn expands(&self) -> bool;
+    fn render_label(&self, label: &Scalar) -> String {
+        label.as_any_value().str_value().into_owned()
+    }
 
     fn argument_count(&self) -> ArgumentCount;
 
@@ -175,11 +183,15 @@ pub(crate) trait TransformDefinition {
         false
     }
 
+    fn accepts_expanding(&self) -> bool {
+        false
+    }
+
     fn deduplicate_inputs(&self) -> bool {
         false
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         BTreeMap::new()
     }
 }
@@ -194,15 +206,12 @@ impl Transform {
             Self::F(integer) => integer.definition(),
             Self::G(grouped) => grouped,
             Self::Interaction(interaction) => interaction.definition(),
+            Self::User(user) => user.definition(),
         }
     }
 
-    pub(crate) fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &str {
         self.definition().name()
-    }
-
-    pub(crate) fn expands(&self) -> bool {
-        self.definition().expands()
     }
 
     pub(crate) fn argument_count(&self) -> ArgumentCount {
@@ -217,11 +226,15 @@ impl Transform {
         self.definition().commutes()
     }
 
-    pub(crate) fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    pub(crate) fn accepts_expanding(&self) -> bool {
+        self.definition().accepts_expanding()
+    }
+
+    pub(crate) fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         self.definition().parameters()
     }
 
-    pub(crate) fn column_name(&self, arguments: &[&str], key: &ComponentKey) -> PlSmallStr {
+    pub(crate) fn column_name(&self, arguments: &[&str], key: Option<&ComponentKey>) -> PlSmallStr {
         self.definition().column_name(arguments, key)
     }
 
@@ -230,14 +243,19 @@ impl Transform {
             .iter()
             .flat_map(|argument| argument.values().iter().cloned())
             .collect::<Vec<_>>();
-        let expected = self.argument_count();
-        if !expected.accepts(inputs.len()) {
-            return Err(TransformError::InputCountMismatch {
-                expected,
-                actual: inputs.len(),
-            });
-        }
         PreparedInput::new(&inputs, self.definition().deduplicate_inputs())
+    }
+
+    pub(crate) fn is_stateless(&self) -> bool {
+        match self {
+            Self::Expression(_) | Self::G(_) => true,
+            Self::User(user) => matches!(user.definition().transform, UserTransform::Stateless(_)),
+            Self::C(_)
+            | Self::Poly(_)
+            | Self::Standardize(_)
+            | Self::F(_)
+            | Self::Interaction(_) => false,
+        }
     }
 
     /// Whether the transform uses its arguments' values only as labels
@@ -248,6 +266,7 @@ impl Transform {
             | Self::Standardize(_)
             | Self::Interaction(_)
             | Self::Expression(_)
+            | Self::User(_)
             | Self::G(_) => false,
         }
     }
@@ -289,6 +308,10 @@ impl Transform {
                 let (fitted, output) = integer.evaluate(&self.input(arguments)?, mode)?;
                 (fitted.map(Self::F), output.into())
             }
+            Self::User(user) => {
+                let (fitted, output) = user.evaluate(&self.input(arguments)?, mode)?;
+                (fitted.map(Self::User), output.into())
+            }
             Self::Expression(expression) => {
                 let output = expression.transform(&self.input(arguments)?)?;
                 let fitted = (mode == Mode::Fit).then(|| Self::Expression(expression.clone()));
@@ -310,6 +333,7 @@ impl Transform {
             Self::Poly(polynomial) => polynomial.save(output),
             Self::Standardize(standardize) => standardize.save(output),
             Self::F(integer) => integer.save(output),
+            Self::User(user) => user.save(output),
             Self::Expression(_) | Self::G(_) => Ok(()),
         }
     }
@@ -321,14 +345,15 @@ impl Transform {
             Self::Poly(polynomial) => Self::Poly(polynomial.restore(input)?),
             Self::Standardize(standardize) => Self::Standardize(standardize.restore(input)?),
             Self::F(integer) => Self::F(integer.restore(input)?),
+            Self::User(user) => Self::User(user.restore(input)?),
             Self::Expression(expression) => Self::Expression(expression.clone()),
             Self::G(grouped) => Self::G(grouped.clone()),
         })
     }
 
     /// The output columns of a fitted transform, including omitted ones
-    pub(crate) fn components(&self) -> Result<Vec<Component>, TransformError> {
-        let keys = match self {
+    pub(crate) fn components(&self) -> Result<Components<Component>, TransformError> {
+        let components = match self {
             Self::C(categorical) => return Ok(categorical.fitted_state()?.components()),
             Self::Poly(polynomial) => {
                 polynomial.fitted_state()?;
@@ -336,19 +361,20 @@ impl Transform {
             }
             Self::Standardize(standardize) => {
                 standardize.fitted_state()?;
-                vec![ComponentKey::None]
+                Components::Single(())
             }
             Self::F(integer) => {
                 integer.fitted_state()?;
-                vec![ComponentKey::None]
+                Components::Single(())
             }
-            Self::Expression(_) => vec![ComponentKey::None],
+            Self::User(user) => user.fitted_state()?.components.clone(),
+            Self::Expression(_) => Components::Single(()),
             Self::G(grouped) => grouped.components(),
             Self::Interaction(_) => unreachable!(
                 "the contributions of an interaction's columns are its arguments' contributions"
             ),
         };
-        Ok(keys.into_iter().map(Component::from).collect())
+        Ok(components.map(|()| Component::default()))
     }
 
     pub(crate) fn state(&self) -> Option<TransformState> {
@@ -359,6 +385,7 @@ impl Transform {
                 standardize.state().map(|_| TransformState::default())
             }
             Self::F(integer) => integer.state().map(ExportState::export_state),
+            Self::User(user) => user.state().map(ExportState::export_state),
 
             Self::Expression(_) => Some(TransformState::default()),
             Self::G(_) => Some(TransformState::default()),
@@ -396,6 +423,8 @@ pub enum TransformError {
     },
     NumericalError(String),
     InvalidParameter(String),
+    /// An error in a user-defined transform
+    User(UserError),
     Polars(PolarsError),
 }
 
@@ -410,6 +439,7 @@ impl std::error::Error for TransformError {}
 impl std::fmt::Display for TransformError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::User(error) => error.fmt(f),
             Self::NotFitted => f.write_str("cannot transform before fitting"),
             Self::InputCountMismatch { expected, actual } => {
                 write!(
