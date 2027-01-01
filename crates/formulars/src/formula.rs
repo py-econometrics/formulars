@@ -2317,7 +2317,11 @@ mod tests {
         let training = Column::new("g".into(), ["a", "b", "c"]);
         let input = Column::new("g".into(), [Some("b"), Some("new"), Some("a"), None]);
         let [zero, one] = [Some(0.0), Some(1.0)];
-        for fitted in [DataType::String, categories(), levels(&["b", "c", "a"])] {
+        for fitted in [
+            DataType::String,
+            categories(),
+            levels(&["a", "b", "c", "d"]),
+        ] {
             let training = training.cast(&fitted).unwrap().into_frame();
             let model = fit("0 ~ C(g, keep=['a', 'b']) - 1 | g", &training);
             for changed in [
