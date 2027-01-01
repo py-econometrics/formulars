@@ -1,9 +1,9 @@
 use crate::fit::{Definition, Fit, Mode};
 use crate::model::{BuiltFormulas, FittedFormula, ModelError};
-use crate::parse::{
-    FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult, is_identifier_character, parse_scalar,
-};
+use crate::parse::{FORMULA_SEPARATOR, Input, PIPE_SEPARATOR, ParseResult};
+use crate::render::{render_column_name, render_literal};
 use crate::selection::ColumnSelection;
+use crate::transform::user::UserTransforms;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
     IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
@@ -11,14 +11,12 @@ use crate::transform::{
 };
 use crate::{SelectionError, TransformState};
 use polars::prelude::{
-    AnyValue, BooleanChunked, Column, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy,
-    PlSmallStr, PolarsResult, Scalar,
+    BooleanChunked, Column, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy, PlSmallStr,
+    PolarsResult, Scalar,
 };
 use polars_arrow::bitmap::Bitmap;
-use polars_arrow::compute::utils::combine_validities_and;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use winnow::Parser;
 use winnow::combinator::fail;
@@ -36,18 +34,6 @@ fn collect_unique<T: PartialEq>(items: impl IntoIterator<Item = T>) -> Vec<T> {
         push_unique(&mut unique, item);
     }
     unique
-}
-
-pub(crate) fn render_column_name(name: &str) -> String {
-    let can_be_bare = !name.is_empty()
-        && name.chars().all(is_identifier_character)
-        && parse_scalar.parse(name).is_err();
-
-    if can_be_bare {
-        name.to_owned()
-    } else {
-        format!("`{}`", name.replace('`', "``"))
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -309,6 +295,25 @@ impl Factor {
         }
     }
 
+    fn expands(&self) -> Result<bool, TransformError> {
+        let expands = match &self.kind {
+            FactorKind::Literal(_) | FactorKind::Variable(_) => false,
+            FactorKind::Call { transform, .. } => {
+                matches!(transform.components()?, Components::Expanded(_))
+            }
+        };
+        Ok(expands)
+    }
+
+    fn collect_factors<'a>(self: &'a Arc<Self>, output: &mut Vec<&'a Arc<Self>>) {
+        if let FactorKind::Call { arguments, .. } = &self.kind {
+            for argument in arguments {
+                argument.collect_factors(output);
+            }
+        }
+        output.push(self);
+    }
+
     pub fn call(&self) -> Option<TransformCall<'_>> {
         match &self.kind {
             FactorKind::Call {
@@ -343,15 +348,20 @@ impl Factor {
         Some((arguments.first()?, categorical.state()?))
     }
 
-    fn is_stateless(&self) -> bool {
+    /// How many stateful transforms are nested in this factor, e.g., 2 for `scale(log(center(x)))`
+    fn stateful_depth(&self) -> usize {
         match &self.kind {
-            FactorKind::Literal(_) | FactorKind::Variable(_) => true,
+            FactorKind::Literal(_) | FactorKind::Variable(_) => 0,
             FactorKind::Call {
                 transform,
                 arguments,
             } => {
-                matches!(transform, Transform::Expression(_))
-                    && arguments.iter().all(|argument| argument.is_stateless())
+                arguments
+                    .iter()
+                    .map(|argument| argument.stateful_depth())
+                    .max()
+                    .unwrap_or(0)
+                    + usize::from(!transform.is_stateless())
             }
         }
     }
@@ -381,7 +391,8 @@ impl Factor {
                     name: self.render().into(),
                     contributions: vec![FactorContribution {
                         factor: Arc::clone(self),
-                        component: ComponentKey::None.into(),
+                        key: None,
+                        component: Component::default(),
                     }],
                 }]);
             }
@@ -416,11 +427,13 @@ impl Factor {
             .map(|column| column.name.as_str())
             .collect::<Vec<_>>();
         Ok(components
+            .into_vec()
             .into_iter()
-            .map(|component| ColumnMetadata {
-                name: transform.column_name(&names, &component.key),
+            .map(|(key, component)| ColumnMetadata {
+                name: transform.column_name(&names, key.as_ref()),
                 contributions: vec![FactorContribution {
                     factor: Arc::clone(self),
+                    key,
                     component,
                 }],
             })
@@ -446,11 +459,6 @@ impl Factor {
 
                 for argument in arguments {
                     argument.validate()?;
-                    if let FactorKind::Call { transform, .. } = &argument.kind
-                        && transform.expands()
-                    {
-                        return Err(ValidationError::InvalidTransformComposition);
-                    }
                 }
 
                 Ok(())
@@ -480,17 +488,13 @@ impl Factor {
     }
 
     pub fn render(&self) -> String {
-        self.render_with_key(&ComponentKey::None)
+        self.render_with_key(None)
     }
 
-    fn render_with_key(&self, key: &ComponentKey) -> String {
+    fn render_with_key(&self, key: Option<&ComponentKey>) -> String {
         match &self.kind {
             FactorKind::Variable(variable) => render_column_name(&variable.definition().name),
-            FactorKind::Literal(value) => match value.as_any_value() {
-                AnyValue::Int64(value) => format!("{value:?}"),
-                AnyValue::Float64(value) => format!("{value:?}"),
-                _ => unreachable!("formula arguments contain only numeric literals"),
-            },
+            FactorKind::Literal(value) => render_literal(value),
             FactorKind::Call {
                 transform,
                 arguments,
@@ -508,12 +512,12 @@ impl Factor {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TransformCall<'a> {
-    transform: &'a Transform,
+    pub(crate) transform: &'a Transform,
     inputs: &'a [Arc<Factor>],
 }
 
 impl<'a> TransformCall<'a> {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'a str {
         self.transform.name()
     }
 
@@ -521,7 +525,7 @@ impl<'a> TransformCall<'a> {
         self.inputs.iter()
     }
 
-    pub fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    pub fn parameters(&self) -> BTreeMap<&'a str, ParameterValue> {
         self.transform.parameters()
     }
 
@@ -694,6 +698,14 @@ impl Term {
             TermKind::Factor(factor) => Some(factor),
             TermKind::Interaction { interaction, .. } => Some(interaction),
         }
+    }
+
+    pub(crate) fn all_factors(&self) -> Vec<&Arc<Factor>> {
+        let mut factors = Vec::new();
+        if let Some(source) = self.source() {
+            source.collect_factors(&mut factors);
+        }
+        factors
     }
 
     pub(crate) fn intercept() -> Self {
@@ -1126,7 +1138,7 @@ impl Formulas {
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&Formula>> {
-        let query = parse_one(source)?;
+        let query = parse_one(source, &UserTransforms::from_formulas(self.iter()))?;
         Ok(self.iter().find(|formula| **formula == query))
     }
 
@@ -1164,8 +1176,8 @@ impl Formulas {
     }
 }
 
-pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
-    let mut formulas = crate::parse(source)?;
+pub fn parse_one<'a>(source: &'a str, transforms: &UserTransforms) -> ParseResult<'a, Formula> {
+    let mut formulas = crate::parse_many([source], transforms)?;
     if formulas.len() == 1 {
         return Ok(formulas.formulas.pop().expect("exactly one formula"));
     }
@@ -1174,7 +1186,10 @@ pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
         .context(StrContext::Expected(StrContextValue::Description(
             "exactly one formula",
         )))
-        .parse(source)
+        .parse(Input {
+            input: source,
+            state: UserTransforms::default(),
+        })
 }
 
 impl FromIterator<Formula> for Formulas {
@@ -1208,11 +1223,40 @@ pub enum ValidationError {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ComponentKey {
-    None,
     Scalar(Scalar),
     Tuple(Vec<ComponentKey>),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Components<T> {
+    /// One column, e.g., `log(x)`
+    Single(T),
+    /// Multiple columns, e.g., `poly(x, degree=2)[1]` and `poly(x, degree=2)[2]`
+    Expanded(Vec<(ComponentKey, T)>),
+}
+
+impl<T> Components<T> {
+    pub(crate) fn map<U>(self, mut convert: impl FnMut(T) -> U) -> Components<U> {
+        match self {
+            Self::Single(value) => Components::Single(convert(value)),
+            Self::Expanded(values) => {
+                let values = values.into_iter();
+                Components::Expanded(values.map(|(key, value)| (key, convert(value))).collect())
+            }
+        }
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<(Option<ComponentKey>, T)> {
+        match self {
+            Self::Single(value) => vec![(None, value)],
+            Self::Expanded(values) => {
+                let values = values.into_iter();
+                values.map(|(key, value)| (Some(key), value)).collect()
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1224,17 +1268,15 @@ pub(crate) struct ColumnMetadata {
 /// One column of a factor
 #[derive(Clone, Debug)]
 pub(crate) struct Component {
-    pub(crate) key: ComponentKey,
     /// The levels that the column holds. Empty if the factor isn't categorical
     pub(crate) levels: Vec<usize>,
     /// Whether the column is kept, not omitted
     pub(crate) kept: bool,
 }
 
-impl From<ComponentKey> for Component {
-    fn from(key: ComponentKey) -> Self {
+impl Default for Component {
+    fn default() -> Self {
         Self {
-            key,
             levels: Vec::new(),
             kept: true,
         }
@@ -1244,6 +1286,7 @@ impl From<ComponentKey> for Component {
 #[derive(Clone, Debug)]
 pub struct FactorContribution {
     factor: Arc<Factor>,
+    key: Option<ComponentKey>,
     component: Component,
 }
 
@@ -1252,8 +1295,8 @@ impl FactorContribution {
         &self.factor
     }
 
-    pub fn key(&self) -> &ComponentKey {
-        &self.component.key
+    pub fn key(&self) -> Option<&ComponentKey> {
+        self.key.as_ref()
     }
 
     pub(crate) fn levels(&self) -> &[usize] {
@@ -1478,11 +1521,12 @@ impl<'a> FormulaColumn<'a> {
 }
 
 fn evaluate_factors(
-    scheduled: &[Arc<Factor>],
-    mut evaluated: Vec<BuiltFactor>,
+    scheduled: &[&Arc<Factor>],
+    evaluated: &[BuiltFactor],
     data: &DataFrame,
     mode: Mode,
 ) -> Result<Vec<BuiltFactor>, ModelError> {
+    let mut new = Vec::new();
     for factor in scheduled {
         let (fitted, arguments, output) = match &factor.kind {
             FactorKind::Literal(value) => {
@@ -1507,8 +1551,15 @@ fn evaluate_factors(
             } => {
                 let arguments = arguments
                     .iter()
-                    .map(|argument| lookup_factor(&evaluated, argument))
+                    .map(|argument| lookup_factor(evaluated.iter().chain(&new), argument))
                     .collect::<Vec<_>>();
+                if !transform.accepts_expanding() {
+                    for argument in &arguments {
+                        if argument.fitted.factor.expands()? {
+                            return Err(ValidationError::InvalidTransformComposition.into());
+                        }
+                    }
+                }
                 let inputs = arguments
                     .iter()
                     .map(|argument| &argument.output)
@@ -1533,9 +1584,9 @@ fn evaluate_factors(
             None => Arc::clone(factor),
         };
         let fitted = FittedFactor::new(factor, &arguments)?;
-        evaluated.push(BuiltFactor::new(fitted, output));
+        new.push(BuiltFactor::new(fitted, output));
     }
-    Ok(evaluated)
+    Ok(new)
 }
 
 /// Saves the fitted state of each factor in `terms`, in the order `restore_factors` reads them
@@ -1589,40 +1640,32 @@ pub(crate) fn restore_factors(
     Ok(restored)
 }
 
-fn call_result<T>(factor: &Factor, result: Result<T, impl Display>) -> Result<T, ModelError> {
-    result.map_err(|error| ModelError::TransformCall(format!("{}: {error}", factor.render())))
+fn call_result<T>(
+    factor: &Factor,
+    result: Result<T, impl Into<TransformError>>,
+) -> Result<T, ModelError> {
+    result.map_err(|error| ModelError::TransformCall {
+        call: factor.render(),
+        error: error.into(),
+    })
 }
 
-fn schedule_factors(terms: &[&Term]) -> Vec<Arc<Factor>> {
-    fn schedule(factor: &Arc<Factor>, scheduled: &mut Vec<Arc<Factor>>) {
-        // Skip a factor that is already scheduled.
-        if scheduled.iter().any(|entry| factor.is_same(entry)) {
-            return;
-        }
-        // Traverse arguments of factor call recursively.
-        if let FactorKind::Call { arguments, .. } = &factor.kind {
-            for argument in arguments {
-                schedule(argument, scheduled);
-            }
-        }
-        // At this point, arguments have been scheduled before the parent factor.
-        scheduled.push(Arc::clone(factor));
-    }
-
-    let mut scheduled = Vec::new();
-    for term in terms {
-        // Scheduling a term's source also schedules its factors
-        if let Some(source) = term.source() {
-            schedule(source, &mut scheduled);
+fn schedule_factors<'a>(terms: &[&'a Term]) -> Vec<&'a Arc<Factor>> {
+    let mut scheduled = Vec::<&Arc<Factor>>::new();
+    for factor in terms.iter().flat_map(|term| term.all_factors()) {
+        if !scheduled.iter().any(|entry| factor.is_same(entry)) {
+            scheduled.push(factor);
         }
     }
-
+    // Sort by depth of stateful transform nesting
+    scheduled.sort_by_key(|factor| factor.stateful_depth());
     scheduled
 }
 
 pub(crate) fn input_names(terms: &[&Term]) -> BTreeSet<PlSmallStr> {
-    schedule_factors(terms)
+    terms
         .iter()
+        .flat_map(|term| term.all_factors())
         .filter_map(|factor| factor.column().map(PlSmallStr::from))
         .collect()
 }
@@ -1633,21 +1676,6 @@ pub(crate) fn evaluate_terms(
     mode: Mode,
 ) -> Result<BuiltFactors, ModelError> {
     let scheduled = schedule_factors(terms);
-    if mode == Mode::Fit {
-        // Lowering encodes each bare variable of a term whose column is a string, categorical, enum
-        // or Boolean as `C`, so the remaining ones must be numeric. Transforming needs no check,
-        // since a fitted variable rejects any dtype other than the one it was fitted with
-        for factor in terms.iter().flat_map(|term| term.factors()) {
-            if let FactorKind::Variable(variable) = &factor.kind {
-                let name = variable.definition().name();
-                let column = data.column(name).map_err(TransformError::from)?;
-                validate_numeric_field(&Field::new(
-                    render_column_name(name).into(),
-                    column.dtype().clone(),
-                ))?;
-            }
-        }
-    }
     let must_be_finite = scheduled
         .iter()
         .filter_map(|factor| factor.call())
@@ -1655,48 +1683,103 @@ pub(crate) fn evaluate_terms(
         .flat_map(|call| call.inputs)
         .chain(terms.iter().filter_map(|term| term.source()))
         .collect::<Vec<_>>();
-    let (stateless, stateful): (Vec<_>, Vec<_>) = scheduled
-        .iter()
-        .cloned()
-        .partition(|factor| factor.is_stateless());
 
-    // Stateful transforms are only fitted on rows that are valid in every stateless factor
+    // Stateful transforms are only fitted on rows that are valid in every factor of a lower depth
     let mut factors = Vec::new();
     let mut valid = Bitmap::new_with_value(true, data.height());
-    for scheduled in [&stateless, &stateful] {
-        let evaluated = factors.len();
-        factors = evaluate_factors(scheduled, factors, data, mode)?;
-        if let Some(rows) = valid_rows(&factors[evaluated..], &must_be_finite)? {
-            for factor in &mut factors {
-                factor.output.nullify_rows(&rows);
-            }
+    for same_depth in scheduled.chunk_by(|a, b| a.stateful_depth() == b.stateful_depth()) {
+        let new = evaluate_factors(same_depth, &factors, data, mode)?;
+        if let Some(rows) = valid_rows(&new, &must_be_finite)? {
             valid = &valid & &rows;
+        }
+        factors.extend(new);
+        if valid.unset_bits() > 0 {
+            for factor in same_depth {
+                reject_filled_rows(factor, &factors, &must_be_finite)?;
+            }
+        }
+        for factor in &mut factors {
+            factor.output.nullify_rows(&valid);
+        }
+    }
+    // Plain columns of labels are already encoded, and other factors need an explicit `C`
+    for factor in terms.iter().flat_map(|term| term.factors()) {
+        for column in lookup_factor(&factors, factor).values() {
+            validate_numeric_field(&column.field())?;
         }
     }
     Ok(BuiltFactors { factors, valid })
 }
 
-fn valid_rows(
-    factors: &[BuiltFactor],
+fn reject_filled_rows(
+    factor: &Arc<Factor>,
+    evaluated: &[BuiltFactor],
+    must_be_finite: &[&Arc<Factor>],
+) -> Result<(), ModelError> {
+    let Some(TransformCall {
+        transform: Transform::User(_),
+        inputs,
+    }) = factor.call()
+    else {
+        return Ok(());
+    };
+    // Rows with a missing or infinite argument are left out to avoid learning invalid state
+    // Raise if user-defined transform makes invalid values valid to prevent silently ignoring them
+    // TODO: This means that currently fillna is rejected and should happen outside of `formulars`
+    let arguments = inputs.iter().map(|input| lookup_factor(evaluated, input));
+    let Some(arguments) = valid_rows(arguments, must_be_finite)? else {
+        return Ok(());
+    };
+    let output = valid_rows([lookup_factor(evaluated, factor)], must_be_finite)?
+        .unwrap_or_else(|| Bitmap::new_with_value(true, arguments.len()));
+    if output.intersects_with(&!&arguments) {
+        let message = "returned values for rows that are left out because of missing or \
+                       infinite values";
+        return call_result(factor, Err(TransformError::User(message.into())));
+    }
+    Ok(())
+}
+
+fn valid_rows<'a>(
+    factors: impl IntoIterator<Item = &'a BuiltFactor>,
     must_be_finite: &[&Arc<Factor>],
 ) -> Result<Option<Bitmap>, TransformError> {
-    let mut columns = Vec::new();
-    let mut checks = Vec::new();
+    let mut validity = Vec::new();
+    let mut floats = Vec::new();
     for BuiltFactor { fitted, output, .. } in factors {
-        let factor = &fitted.factor;
-        let values = match output.codes() {
+        let columns = match output.codes() {
             Some(codes) => std::slice::from_ref(codes.codes()),
             None => output.values(),
         };
-        for column in values {
-            // Two factors can have columns of the same name
-            let name = PlSmallStr::from(columns.len().to_string());
-            columns.push(column.clone().with_name(name.clone()));
-            checks.push(column_validity(name, !must_be_finite.contains(&factor)));
+        let infinite = !must_be_finite.contains(&&fitted.factor);
+        for column in columns {
+            validity.extend(column.rechunk_validity());
+            // Only floats can have invalid non-null values (nonfinite)
+            if column.dtype().is_float() {
+                floats.push((column, infinite));
+            }
         }
     }
+    validity.extend(float_validity(&floats)?);
+    Ok(validity.into_iter().reduce(|left, right| &left & &right))
+}
+
+fn float_validity(floats: &[(&Column, bool)]) -> PolarsResult<Vec<Bitmap>> {
+    if floats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (columns, checks): (Vec<_>, Vec<_>) = floats
+        .iter()
+        .enumerate()
+        .map(|(position, (column, infinite))| {
+            // Two factors can have columns of the same name
+            let name = PlSmallStr::from(position.to_string());
+            let column = (*column).clone().with_name(name.clone());
+            (column, is_valid_float(name, *infinite))
+        })
+        .unzip();
     // Polars evaluates the expressions of one selection in parallel
-    let validity = DataFrame::new_infer_height(columns)?
+    DataFrame::new_infer_height(columns)?
         .lazy()
         .select(checks)
         .collect()?
@@ -1710,51 +1793,39 @@ fn valid_rows(
                 .values()
                 .clone())
         })
-        .collect::<PolarsResult<Vec<_>>>()?;
-    Ok(validity
-        .into_iter()
-        .reduce(|left, right| &left & &right)
-        .filter(|valid| valid.unset_bits() > 0))
+        .collect()
 }
 
-fn column_validity(name: PlSmallStr, infinite: bool) -> Expr {
+fn is_valid_float(name: PlSmallStr, infinite: bool) -> Expr {
     Expr::Column(name).map(
         move |column| {
-            let values = if column.dtype().is_float() {
-                Some(float_validity(&column, infinite)?)
+            let values = column
+                .cast(&DataType::Float64)?
+                .as_materialized_series()
+                .f64()?
+                .rechunk()
+                .downcast_as_array()
+                .values()
+                .clone();
+            // TODO: Use Polars' `is_finite` once a release includes https://github.com/pola-rs/polars/pull/31168
+            // Branch outside the loop, so that each loop vectorizes
+            let valid = if infinite {
+                Bitmap::from_trusted_len_iter(values.iter().map(|value| !value.is_nan()))
             } else {
-                None
+                Bitmap::from_trusted_len_iter(values.iter().map(|value| value.is_finite()))
             };
-            let valid = combine_validities_and(column.rechunk_validity().as_ref(), values.as_ref())
-                .unwrap_or_else(|| Bitmap::new_with_value(true, column.len()));
             Ok(BooleanChunked::from_bitmap(column.name().clone(), valid).into_column())
         },
         |_, field| Ok(Field::new(field.name().clone(), DataType::Boolean)),
     )
 }
 
-fn float_validity(column: &Column, infinite: bool) -> PolarsResult<Bitmap> {
-    let values = column
-        .cast(&DataType::Float64)?
-        .as_materialized_series()
-        .f64()?
-        .rechunk()
-        .downcast_as_array()
-        .values()
-        .clone();
-    // TODO: Use Polars' `is_finite` once a release includes https://github.com/pola-rs/polars/pull/31168
-    // Branch outside the loop, so that each loop vectorizes
-    let valid = if infinite {
-        Bitmap::from_trusted_len_iter(values.iter().map(|value| !value.is_nan()))
-    } else {
-        Bitmap::from_trusted_len_iter(values.iter().map(|value| value.is_finite()))
-    };
-    Ok(valid)
-}
-
-fn lookup_factor<'a>(transformed: &'a [BuiltFactor], factor: &Arc<Factor>) -> &'a BuiltFactor {
+fn lookup_factor<'a>(
+    transformed: impl IntoIterator<Item = &'a BuiltFactor>,
+    factor: &Arc<Factor>,
+) -> &'a BuiltFactor {
     transformed
-        .iter()
+        .into_iter()
         .find(|entry| factor.is_same(&entry.fitted.factor))
         .expect("factor must be transformed before its consumer")
 }
@@ -1834,7 +1905,7 @@ mod tests {
     use polars::prelude::{CategoricalPhysical, Categories, FrozenCategories};
 
     fn formula(source: &str) -> Formula {
-        parse_one(source).unwrap()
+        parse_one(source, &UserTransforms::default()).unwrap()
     }
 
     /// The first model of `source`, which keeps linearly dependent columns
@@ -1929,7 +2000,11 @@ mod tests {
         ] {
             for formula in &crate::parse(source).unwrap() {
                 let displayed = formula.to_string();
-                assert_eq!(&parse_one(&displayed).unwrap(), formula, "{displayed}");
+                assert_eq!(
+                    &parse_one(&displayed, &UserTransforms::default()).unwrap(),
+                    formula,
+                    "{displayed}"
+                );
             }
         }
     }
@@ -2313,7 +2388,7 @@ mod tests {
             ["y ~ x + C(g):x", "y ~ C(g):x"],
             ["y ~ C(g)", "y ~ C(g) - 1"],
         ] {
-            let together = crate::parse_many(sources).unwrap();
+            let together = crate::parse_many(sources, &UserTransforms::default()).unwrap();
             let together = together.fit(&data, ColumnSelection::FullRank).unwrap();
             for (model, source) in together.iter().zip(sources) {
                 let alone = crate::parse(source).unwrap();
