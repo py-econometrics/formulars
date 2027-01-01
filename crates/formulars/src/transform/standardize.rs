@@ -32,16 +32,12 @@ pub(crate) struct StandardizeState {
 }
 
 impl TransformDefinition for StandardizeDefinition {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         match self.ddof {
             None => "center",
             Some(0) => "standardize",
             Some(_) => "scale",
         }
-    }
-
-    fn expands(&self) -> bool {
-        false
     }
 
     fn argument_count(&self) -> ArgumentCount {
