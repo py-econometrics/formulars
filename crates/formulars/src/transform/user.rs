@@ -2,10 +2,13 @@ use super::input::{PreparedInput, output_column_name};
 use super::state::{ExportState, TransformState};
 use super::{ArgumentCount, ParameterValue, Transform, TransformDefinition, TransformError};
 use crate::fit::Definition;
+use crate::formula::column_validity;
 use crate::parse::{is_built_in, is_identifier};
 use crate::render::render_label;
 use crate::{Components, Formula, Term};
-use polars::prelude::{Column, DataFrame, PlSmallStr, Scalar};
+use polars::prelude::{
+    BooleanChunked, Column, DataFrame, IntoLazy, PlSmallStr, PolarsResult, Scalar, all_horizontal,
+};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -158,8 +161,24 @@ impl UserDefinition {
             let message = format!("returned {} rows instead of {rows}", column.len());
             return Err(TransformError::User(message.into()));
         }
-        Ok((components, DataFrame::new(rows, columns)?))
+        let output = DataFrame::new(rows, columns)?;
+        // Rows with a missing or infinite argument are left out, so values for them would be ignored
+        if (&!valid_rows(&input.frame)? & &valid_rows(&output)?).any() {
+            let message = "returned values for rows that are left out because of missing or \
+                           infinite values";
+            return Err(TransformError::User(message.into()));
+        }
+        Ok((components, output))
     }
+}
+
+/// Whether each row only has finite values
+fn valid_rows(frame: &DataFrame) -> PolarsResult<BooleanChunked> {
+    let names = frame.get_column_names_owned().into_iter();
+    let checks = names.map(|name| column_validity(name, false));
+    let valid = all_horizontal(checks.collect::<Vec<_>>())?;
+    let valid = frame.clone().lazy().select([valid]).collect()?;
+    Ok(valid.columns()[0].bool()?.clone())
 }
 
 impl TransformDefinition for UserDefinition {
@@ -246,9 +265,7 @@ pub(crate) mod tests {
     use crate::ComponentKey;
     use crate::{BuiltFormulas, ColumnSelection, FittedFormula, FittedFormulas};
     use crate::{ModelError, Role, StateValue};
-    use polars::prelude::{
-        ChunkAgg, ChunkCompareIneq, FillNullStrategy, IntoColumn, PolarsResult, df,
-    };
+    use polars::prelude::{ChunkAgg, ChunkCompareIneq, IntoColumn, df};
 
     type Call = fn(&UserCall) -> Result<Components<Column>, UserError>;
 
@@ -422,21 +439,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn rows_with_a_missing_input_are_missing() {
+    fn rows_that_are_left_out_cannot_be_filled() {
         let fill: Call = |call| {
-            let filled = input(call).fill_null(FillNullStrategy::Max)?;
-            Ok(Components::Single(filled))
+            let zeros = vec![0.0; input(call).len()];
+            Ok(Components::Single(Column::new("".into(), zeros)))
         };
-        // The second mean is learned without the second row
-        let data = df!("x" => [Some(1.0), None, Some(3.0)]).unwrap();
-        let columns = columns("center(f(center(x)))", fill, &data, &data).unwrap();
-        assert_same(
-            &columns,
-            df!("center(f(center(x)))" => [Some(-1.0), None, Some(1.0)]),
-        );
+        let complete = df!("x" => [1.0, 2.0], "z" => [1.0, 2.0]).unwrap();
+        for data in [
+            df!("x" => [Some(1.0), None], "z" => [1.0, 2.0]),
+            df!("x" => [1.0, f64::INFINITY], "z" => [1.0, 2.0]),
+            df!("x" => [1.0, 2.0], "z" => [Some(1.0), None]),
+        ] {
+            let error = columns("f(center(x)) + z", fill, &complete, &data.unwrap()).unwrap_err();
+            let expected = "f(center(x)): returned values for rows that are left out because of \
+                            missing or infinite values";
+            assert_eq!(error.to_string(), expected);
+        }
     }
 
-    /// Divides by the largest value that it was fitted with, and returns 0 for missing values
+    /// Divides by the largest value that it was fitted with
     #[derive(Debug)]
     struct Share;
 
@@ -459,7 +480,7 @@ pub(crate) mod tests {
                 return Err("expected the state from `fit`".into());
             };
             let share = &columns[0] / largest.value().extract::<f64>().unwrap();
-            Ok(Components::Single(share.fill_null(FillNullStrategy::Zero)?))
+            Ok(Components::Single(share))
         }
     }
 
