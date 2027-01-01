@@ -141,8 +141,16 @@ impl UserDefinition {
             .into_iter()
             .enumerate()
             .map(|(position, (_, column))| column.with_name(output_column_name(position)))
-            .collect();
-        Ok((components, DataFrame::new(input.frame.height(), columns)?))
+            .collect::<Vec<_>>();
+        if columns.is_empty() {
+            return Err(TransformError::User("returned no columns".into()));
+        }
+        let rows = input.frame.height();
+        if let Some(column) = columns.iter().find(|column| column.len() != rows) {
+            let message = format!("returned {} rows instead of {rows}", column.len());
+            return Err(TransformError::User(message.into()));
+        }
+        Ok((components, DataFrame::new(rows, columns)?))
     }
 }
 
@@ -208,11 +216,14 @@ impl Definition<UserState> for UserDefinition {
         let state = match &self.transform {
             UserTransform::Stateless(_) => TransformState::default(),
             UserTransform::Stateful(transform) => {
-                let complete = PreparedInput {
+                let valid = PreparedInput {
                     frame: input.frame.drop_nulls::<PlSmallStr>(None)?,
                     fields: input.fields.clone(),
                 };
-                let call = self.call(&complete);
+                if valid.frame.height() == 0 {
+                    return Err(TransformError::User("no valid rows to fit".into()));
+                }
+                let call = self.call(&valid);
                 transform.fit(&call).map_err(TransformError::User)?
             }
         };
@@ -347,9 +358,11 @@ pub(crate) mod tests {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let shorter: Call = |call| Ok(Components::Single(input(call).head(Some(1))));
         let text: Call = |_| Ok(Components::Single(Column::new("".into(), ["a", "b"])));
+        let nothing: Call = |_| Ok(Components::Expanded(Vec::new()));
         for (transform, expected) in [
-            (shorter, "(1) does not match DataFrame height (2)"),
+            (shorter, "f(x): returned 1 rows instead of 2"),
             (text, "expected a primitive numeric dtype, received str"),
+            (nothing, "returned no columns"),
         ] {
             let error = columns("f(x)", transform, &data, &data).unwrap_err();
             assert!(error.to_string().ends_with(expected), "{error}");
@@ -415,7 +428,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// Divides by the largest value that it was fitted with
+    /// Divides by the largest value that it was fitted with, and returns 0 for missing values
     #[derive(Debug)]
     struct Share;
 
@@ -425,7 +438,7 @@ pub(crate) mod tests {
             if x.null_count() > 0 {
                 return Err("received a missing value".into());
             }
-            let largest = StateValue::Scalar(x.max().ok_or("received no rows")?.into());
+            let largest = StateValue::Scalar(x.max().unwrap().into());
             Ok(TransformState::new([("largest".to_owned(), largest)]))
         }
 
@@ -437,9 +450,8 @@ pub(crate) mod tests {
             let Some(StateValue::Scalar(largest)) = state.get("largest") else {
                 return Err("expected the state from `fit`".into());
             };
-            Ok(Components::Single(
-                input(call) / largest.value().extract::<f64>().unwrap(),
-            ))
+            let share = input(call) / largest.value().extract::<f64>().unwrap();
+            Ok(Components::Single(share.fill_null(FillNullStrategy::Zero)?))
         }
     }
 
@@ -469,7 +481,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn states_are_learned_from_complete_rows() {
+    fn states_are_learned_from_valid_rows() {
         // The largest value is in a row that is left out because of `z`
         let x = [Some(1.0), Some(100.0), None, Some(4.0)];
         let z = [Some(2.0), None, Some(3.0), Some(1.0)];
@@ -487,5 +499,9 @@ pub(crate) mod tests {
             "z" => [Some(1.0), None, None, Some(2.0)],
         );
         assert_same(&design(&models.transform(&new).unwrap()), expected);
+
+        let share = UserTransform::Stateful(Arc::new(Share));
+        let error = fit("f(x) + z", share, &data.slice(1, 2)).unwrap_err();
+        assert_eq!(error.to_string(), "f(x): no valid rows to fit");
     }
 }
