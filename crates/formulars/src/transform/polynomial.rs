@@ -1,8 +1,6 @@
 use crate::fit::Definition;
 use crate::formula::{ComponentKey, Components};
-use crate::transform::input::{
-    PreparedInput, argument_column_name, output_column_name, validate_numeric_field,
-};
+use crate::transform::input::{PreparedInput, argument_column_name, output_column_name};
 use crate::transform::{ParameterValue, TransformDefinition};
 use crate::{ArgumentCount, TransformError};
 use polars::prelude::{
@@ -274,15 +272,12 @@ impl Definition<PolynomialState> for PolynomialDefinition {
     type Output = DataFrame;
 
     fn fit(&self, inputs: &PreparedInput) -> Result<PolynomialState, TransformError> {
-        let (field, _) = inputs.single()?;
-
-        validate_numeric_field(field)?;
-
-        Ok(if self.raw {
+        let output = if self.raw {
             PolynomialState::Raw
         } else {
-            PolynomialState::Orthogonal(OrthogonalBasis::fit(inputs, self.degree)?)
-        })
+            PolynomialState::Orthogonal(OrthogonalBasis::fit(&inputs.to_numeric()?, self.degree)?)
+        };
+        Ok(output)
     }
 
     fn transform(
@@ -290,7 +285,7 @@ impl Definition<PolynomialState> for PolynomialDefinition {
         basis: &PolynomialState,
         inputs: &PreparedInput,
     ) -> Result<Self::Output, TransformError> {
-        let frame = inputs.frame.clone();
+        let frame = inputs.to_numeric()?.frame;
         let height = frame.height();
         let columns = basis
             .transform(frame, self.degree)?

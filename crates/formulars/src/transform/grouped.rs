@@ -1,8 +1,8 @@
-use super::input::{PreparedInput, output_column_name, validate_numeric_field};
+use super::input::{PreparedInput, numeric_column, output_column_name};
 use super::{ArgumentCount, ParameterValue, TransformDefinition};
 use crate::render::render_call;
 use crate::{ComponentKey, Components, TransformError};
-use polars::prelude::{Column, DataFrame, DataType, PlSmallStr, Scalar};
+use polars::prelude::{DataFrame, DataType, PlSmallStr, Scalar};
 use std::collections::BTreeMap;
 
 /// One normalized fixed-effect term with an optional loading and group intercept.
@@ -59,17 +59,6 @@ impl GroupedTransform {
         self.intercept
     }
 
-    fn validate_inputs<'a>(
-        &self,
-        inputs: &'a PreparedInput,
-    ) -> Result<(&'a Column, &'a [Column]), TransformError> {
-        for field in &inputs.fields[1..] {
-            validate_numeric_field(field)?;
-        }
-        let (group, loadings) = inputs.frame.columns().split_at(1);
-        Ok((&group[0], loadings))
-    }
-
     pub(crate) fn components(&self) -> Components<()> {
         let group = ComponentKey::Scalar(Scalar::from(PlSmallStr::from_static(Self::GROUP_KEY)));
         let loadings = (1..=self.loadings).map(|position| {
@@ -83,14 +72,18 @@ impl GroupedTransform {
     }
 
     pub(crate) fn transform(&self, inputs: &PreparedInput) -> Result<DataFrame, TransformError> {
-        let (group, loadings) = self.validate_inputs(inputs)?;
-        let group = group.clone().with_name(output_column_name(0));
+        let Some((group, loadings)) = inputs.frame.columns().split_first() else {
+            return Err(TransformError::InputCountMismatch {
+                expected: self.argument_count(),
+                actual: 0,
+            });
+        };
         let height = group.len();
-        let mut columns = vec![group];
+        let mut columns = vec![group.clone().with_name(output_column_name(0))];
         // Loadings after groups
-        for (index, loading) in loadings.iter().enumerate() {
+        for (index, (loading, field)) in loadings.iter().zip(&inputs.fields[1..]).enumerate() {
             columns.push(
-                loading
+                numeric_column(field.name(), loading)?
                     .cast(&DataType::Float64)?
                     .with_name(output_column_name(index + 1)),
             );
@@ -116,14 +109,18 @@ mod tests {
 
     #[test]
     fn loadings_are_floats() {
-        let data = df!("g" => ["a", "b"], "x" => [1, 2], "z" => [0.5_f32, 1.5]).unwrap();
-        let loadings = loadings("g[x, z]", &data).unwrap();
+        let data = df!(
+            "g" => ["a", "b"], "b" => [true, false], "x" => [1, 2], "z" => [0.5_f32, 1.5],
+        )
+        .unwrap();
+        let loadings = loadings("g[b, x, z]", &data).unwrap();
         let values = loadings
             .columns()
             .iter()
             .map(|column| column.f64().unwrap());
         let values = values.map(|column| column.to_vec()).collect::<Vec<_>>();
-        assert_eq!(values, [[1.0, 2.0].map(Some), [0.5, 1.5].map(Some)]);
+        let expected = [[1.0, 0.0], [1.0, 2.0], [0.5, 1.5]];
+        assert_eq!(values, expected.map(|values| values.map(Some)));
     }
 
     #[test]
@@ -135,12 +132,7 @@ mod tests {
     #[test]
     fn loadings_must_be_numeric() {
         let mut data = df!("g" => ["a", "b"], "x" => [1, 2]).unwrap();
-        for dtype in [
-            DataType::String,
-            DataType::Boolean,
-            DataType::Date,
-            DataType::Null,
-        ] {
+        for dtype in [DataType::String, DataType::Date, DataType::Null] {
             let z = Column::new("z".into(), [1, 0]).cast(&dtype).unwrap();
             data.with_column(z).unwrap();
             assert!(loadings("g[x, z]", &data).is_err(), "{dtype}");
