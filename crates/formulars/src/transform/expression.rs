@@ -1,4 +1,4 @@
-use super::input::{PreparedInput, output_column_name, validate_numeric_field};
+use super::input::{PreparedInput, output_column_name, validate_numeric_input};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use polars::error::PolarsError;
 use polars::prelude::{DataFrame, DataType, Expr, Field, IntoLazy, col, lit};
@@ -44,7 +44,7 @@ enum InputPolicy {
 impl InputPolicy {
     fn validate(self, input: &Field) -> Result<(), TransformError> {
         match self {
-            Self::NumericFloat64 => validate_numeric_field(input),
+            Self::NumericFloat64 => validate_numeric_input(input),
         }
     }
 
@@ -76,10 +76,6 @@ impl PartialEq for ExpressionTransform {
 }
 
 impl TransformDefinition for ExpressionTransform {
-    fn expands(&self) -> bool {
-        false
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         self.build.argument_count()
     }
@@ -95,7 +91,7 @@ impl TransformDefinition for ExpressionTransform {
         matches!(self.build, ExpressionBuilder::Commutative(_))
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         self.name
     }
 }
