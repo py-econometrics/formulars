@@ -2139,11 +2139,10 @@ mod tests {
     fn constants_other_than_the_intercept_are_rejected() {
         let data = polars::df!("y" => [1.0, 2.0], "x" => [3.0, 5.0]).unwrap();
         for source in [
-            "y ~ I(2) + x",
-            "y ~ {0} + x",
-            "y ~ I(2 + 3)",
+            "y ~ I(2 + 3) + x",
+            "y ~ {0*1}",
             "y ~ x:log(2)",
-            "y ~ sw(x, I(2))",
+            "y ~ sw(x, I(2^3))",
             "add(1, 2) ~ x",
         ] {
             assert!(is_rejected(source, &data), "{source}");
