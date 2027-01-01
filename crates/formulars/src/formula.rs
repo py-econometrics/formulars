@@ -81,20 +81,25 @@ impl Definition<VariableState> for VariableDefinition {
     }
 
     fn transform(&self, state: &VariableState, input: &Column) -> Result<Column, TransformError> {
+        let is_text =
+            |dtype: &DataType| dtype.is_string() || dtype.is_categorical() || dtype.is_enum();
         // Numbers of another type have the same meaning. Encoders compare them by value
         let are_numbers =
             input.dtype().is_primitive_numeric() && state.dtype.is_primitive_numeric();
-        if input.dtype() != &state.dtype && !are_numbers {
+        let input = if input.dtype() == &state.dtype || are_numbers {
+            input.clone()
+        } else if is_text(input.dtype()) && is_text(&state.dtype) {
+            // Encoders then find levels by their text. Others are missing, as for the same type
+            input.cast(&state.dtype)?
+        } else {
             return Err(TransformError::InputTypeMismatch {
                 name: input.name().clone(),
                 expected: state.dtype.to_string(),
                 actual: input.dtype().to_string(),
             });
-        }
+        };
 
-        Ok(input
-            .clone()
-            .with_name(render_column_name(&self.name).into()))
+        Ok(input.with_name(render_column_name(&self.name).into()))
     }
 }
 
@@ -2562,21 +2567,60 @@ mod tests {
     }
 
     #[test]
-    fn transforming_rejects_another_dtype() {
-        let [first, second] = [(); 2].map(|_| {
+    fn transforming_compares_text_and_categories_by_their_text() {
+        let categories = || {
             DataType::from_categories(Categories::random("test".into(), CategoricalPhysical::U32))
-        });
-        let [forwards, backwards] = [["1", "2"], ["2", "1"]]
-            .map(|levels| DataType::from_frozen_categories(FrozenCategories::new(levels).unwrap()));
+        };
+        let levels = |levels: &[&str]| {
+            DataType::from_frozen_categories(FrozenCategories::new(levels.to_vec()).unwrap())
+        };
+        let training = Column::new("g".into(), ["a", "b", "c"]);
+        let input = Column::new("g".into(), [Some("b"), Some("new"), Some("a"), None]);
+        let [zero, one] = [Some(0.0), Some(1.0)];
+        for fitted in [DataType::String, categories(), levels(&["b", "c", "a"])] {
+            let training = training.cast(&fitted).unwrap().into_frame();
+            let model = fit("0 ~ C(g, keep=['a', 'b']) - 1 | g", &training);
+            for changed in [
+                DataType::String,
+                categories(),
+                levels(&["a", "b", "new"]),
+                levels(&["new", "b", "a", "c"]),
+            ] {
+                let input = input.cast(&changed).unwrap().into_frame();
+                let transformed = model.transform(&input).unwrap();
+                for (level, expected) in [
+                    ("a", [zero, None, one, None]),
+                    ("b", [one, None, zero, None]),
+                ] {
+                    let name = format!("C(g, keep=['a', 'b'])[`{level}`]");
+                    assert_eq!(
+                        values(&transformed, &name),
+                        expected,
+                        "{fitted} to {changed}"
+                    );
+                }
+                let codes = transformed.fixed_effects().next().unwrap().codes().clone();
+                let codes = codes.u32().unwrap().to_vec();
+                assert_eq!(
+                    codes,
+                    [Some(1), None, Some(0), None],
+                    "{fitted} to {changed}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn transforming_rejects_another_dtype() {
+        let categories = DataType::from_categories(Categories::global());
         let x = Column::new("x".into(), ["1", "2"]);
         for (source, fitted, changed) in [
             ("x", DataType::Int32, DataType::String),
             ("log(x)", DataType::Float64, DataType::String),
             ("C(x)", DataType::Int32, DataType::String),
             ("C(x)", DataType::String, DataType::Int32),
-            ("C(x)", DataType::String, first.clone()),
-            ("C(x)", first, second),
-            ("C(x)", forwards, backwards),
+            ("C(x)", DataType::Int32, categories.clone()),
+            ("C(x)", categories, DataType::Int32),
         ] {
             let model = fit(
                 &format!("0 ~ {source}"),
