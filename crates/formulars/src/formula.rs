@@ -15,7 +15,6 @@ use polars::prelude::{
     PolarsResult, Scalar,
 };
 use polars_arrow::bitmap::Bitmap;
-use polars_arrow::compute::utils::combine_validities_and;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -346,14 +345,20 @@ impl Factor {
         Some((arguments.first()?, categorical.state()?))
     }
 
-    fn is_stateless(&self) -> bool {
+    /// How many stateful transforms are nested in this factor, e.g., 2 for `scale(log(center(x)))`
+    fn stateful_depth(&self) -> usize {
         match &self.kind {
-            FactorKind::Literal(_) | FactorKind::Variable(_) => true,
+            FactorKind::Literal(_) | FactorKind::Variable(_) => 0,
             FactorKind::Call {
                 transform,
                 arguments,
             } => {
-                transform.is_stateless() && arguments.iter().all(|argument| argument.is_stateless())
+                arguments
+                    .iter()
+                    .map(|argument| argument.stateful_depth())
+                    .max()
+                    .unwrap_or(0)
+                    + usize::from(!transform.is_stateless())
             }
         }
     }
@@ -1514,10 +1519,11 @@ impl<'a> FormulaColumn<'a> {
 
 fn evaluate_factors(
     scheduled: &[&Arc<Factor>],
-    mut evaluated: Vec<BuiltFactor>,
+    evaluated: &[BuiltFactor],
     data: &DataFrame,
     mode: Mode,
 ) -> Result<Vec<BuiltFactor>, ModelError> {
+    let mut new = Vec::new();
     for factor in scheduled {
         let (fitted, arguments, output) = match &factor.kind {
             FactorKind::Literal(value) => {
@@ -1542,7 +1548,7 @@ fn evaluate_factors(
             } => {
                 let arguments = arguments
                     .iter()
-                    .map(|argument| lookup_factor(&evaluated, argument))
+                    .map(|argument| lookup_factor(evaluated.iter().chain(&new), argument))
                     .collect::<Vec<_>>();
                 if !transform.accepts_expanding() {
                     for argument in &arguments {
@@ -1575,9 +1581,9 @@ fn evaluate_factors(
             None => Arc::clone(factor),
         };
         let fitted = FittedFactor::new(factor, &arguments)?;
-        evaluated.push(BuiltFactor::new(fitted, output));
+        new.push(BuiltFactor::new(fitted, output));
     }
-    Ok(evaluated)
+    Ok(new)
 }
 
 /// Saves the fitted state of each factor in `terms`, in the order `restore_factors` reads them
@@ -1648,6 +1654,8 @@ fn schedule_factors<'a>(terms: &[&'a Term]) -> Vec<&'a Arc<Factor>> {
             scheduled.push(factor);
         }
     }
+    // Sort by depth of stateful transform nesting
+    scheduled.sort_by_key(|factor| factor.stateful_depth());
     scheduled
 }
 
@@ -1672,21 +1680,18 @@ pub(crate) fn evaluate_terms(
         .flat_map(|call| call.inputs)
         .chain(terms.iter().filter_map(|term| term.source()))
         .collect::<Vec<_>>();
-    let (stateless, stateful): (Vec<_>, Vec<_>) = scheduled
-        .into_iter()
-        .partition(|factor| factor.is_stateless());
 
-    // Stateful transforms are only fitted on rows that are valid in every stateless factor
+    // Stateful transforms are only fitted on rows that are valid in every factor of a lower depth
     let mut factors = Vec::new();
     let mut valid = Bitmap::new_with_value(true, data.height());
-    for scheduled in [&stateless, &stateful] {
-        let evaluated = factors.len();
-        factors = evaluate_factors(scheduled, factors, data, mode)?;
-        if let Some(rows) = valid_rows(&factors[evaluated..], &must_be_finite)? {
-            for factor in &mut factors {
-                factor.output.nullify_rows(&rows);
-            }
+    for same_depth in scheduled.chunk_by(|a, b| a.stateful_depth() == b.stateful_depth()) {
+        let new = evaluate_factors(same_depth, &factors, data, mode)?;
+        if let Some(rows) = valid_rows(&new, &must_be_finite)? {
             valid = &valid & &rows;
+        }
+        factors.extend(new);
+        for factor in &mut factors {
+            factor.output.nullify_rows(&valid);
         }
     }
     // Plain columns of labels are already encoded, and other factors need an explicit `C`
@@ -1702,23 +1707,42 @@ fn valid_rows(
     factors: &[BuiltFactor],
     must_be_finite: &[&Arc<Factor>],
 ) -> Result<Option<Bitmap>, TransformError> {
-    let mut columns = Vec::new();
-    let mut checks = Vec::new();
+    let mut validity = Vec::new();
+    let mut floats = Vec::new();
     for BuiltFactor { fitted, output, .. } in factors {
-        let factor = &fitted.factor;
-        let values = match output.codes() {
+        let columns = match output.codes() {
             Some(codes) => std::slice::from_ref(codes.codes()),
             None => output.values(),
         };
-        for column in values {
-            // Two factors can have columns of the same name
-            let name = PlSmallStr::from(columns.len().to_string());
-            columns.push(column.clone().with_name(name.clone()));
-            checks.push(column_validity(name, !must_be_finite.contains(&factor)));
+        let infinite = !must_be_finite.contains(&&fitted.factor);
+        for column in columns {
+            validity.extend(column.rechunk_validity());
+            // Only floats can have invalid non-null values (nonfinite)
+            if column.dtype().is_float() {
+                floats.push((column, infinite));
+            }
         }
     }
+    validity.extend(float_validity(&floats)?);
+    Ok(validity.into_iter().reduce(|left, right| &left & &right))
+}
+
+fn float_validity(floats: &[(&Column, bool)]) -> PolarsResult<Vec<Bitmap>> {
+    if floats.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (columns, checks): (Vec<_>, Vec<_>) = floats
+        .iter()
+        .enumerate()
+        .map(|(position, (column, infinite))| {
+            // Two factors can have columns of the same name
+            let name = PlSmallStr::from(position.to_string());
+            let column = (*column).clone().with_name(name.clone());
+            (column, is_valid_float(name, *infinite))
+        })
+        .unzip();
     // Polars evaluates the expressions of one selection in parallel
-    let validity = DataFrame::new_infer_height(columns)?
+    DataFrame::new_infer_height(columns)?
         .lazy()
         .select(checks)
         .collect()?
@@ -1732,51 +1756,39 @@ fn valid_rows(
                 .values()
                 .clone())
         })
-        .collect::<PolarsResult<Vec<_>>>()?;
-    Ok(validity
-        .into_iter()
-        .reduce(|left, right| &left & &right)
-        .filter(|valid| valid.unset_bits() > 0))
+        .collect()
 }
 
-fn column_validity(name: PlSmallStr, infinite: bool) -> Expr {
+fn is_valid_float(name: PlSmallStr, infinite: bool) -> Expr {
     Expr::Column(name).map(
         move |column| {
-            let values = if column.dtype().is_float() {
-                Some(float_validity(&column, infinite)?)
+            let values = column
+                .cast(&DataType::Float64)?
+                .as_materialized_series()
+                .f64()?
+                .rechunk()
+                .downcast_as_array()
+                .values()
+                .clone();
+            // TODO: Use Polars' `is_finite` once a release includes https://github.com/pola-rs/polars/pull/31168
+            // Branch outside the loop, so that each loop vectorizes
+            let valid = if infinite {
+                Bitmap::from_trusted_len_iter(values.iter().map(|value| !value.is_nan()))
             } else {
-                None
+                Bitmap::from_trusted_len_iter(values.iter().map(|value| value.is_finite()))
             };
-            let valid = combine_validities_and(column.rechunk_validity().as_ref(), values.as_ref())
-                .unwrap_or_else(|| Bitmap::new_with_value(true, column.len()));
             Ok(BooleanChunked::from_bitmap(column.name().clone(), valid).into_column())
         },
         |_, field| Ok(Field::new(field.name().clone(), DataType::Boolean)),
     )
 }
 
-fn float_validity(column: &Column, infinite: bool) -> PolarsResult<Bitmap> {
-    let values = column
-        .cast(&DataType::Float64)?
-        .as_materialized_series()
-        .f64()?
-        .rechunk()
-        .downcast_as_array()
-        .values()
-        .clone();
-    // TODO: Use Polars' `is_finite` once a release includes https://github.com/pola-rs/polars/pull/31168
-    // Branch outside the loop, so that each loop vectorizes
-    let valid = if infinite {
-        Bitmap::from_trusted_len_iter(values.iter().map(|value| !value.is_nan()))
-    } else {
-        Bitmap::from_trusted_len_iter(values.iter().map(|value| value.is_finite()))
-    };
-    Ok(valid)
-}
-
-fn lookup_factor<'a>(transformed: &'a [BuiltFactor], factor: &Arc<Factor>) -> &'a BuiltFactor {
+fn lookup_factor<'a>(
+    transformed: impl IntoIterator<Item = &'a BuiltFactor>,
+    factor: &Arc<Factor>,
+) -> &'a BuiltFactor {
     transformed
-        .iter()
+        .into_iter()
         .find(|entry| factor.is_same(&entry.fitted.factor))
         .expect("factor must be transformed before its consumer")
 }
