@@ -55,7 +55,7 @@ enum TransformCallError {
         position: usize,
     },
     UnexpectedKeywords {
-        transform: &'static str,
+        transform: String,
         keywords: Vec<String>,
     },
     InvalidParameter {
@@ -887,7 +887,7 @@ fn build_call(
         }
         _ => return Err(TransformCallError::UnknownTransform(name.to_owned())),
     };
-    keywords.reject_unexpected(transform.name())?;
+    keywords.reject_unexpected(name)?;
 
     Ok(Factor::from_call(transform, arguments))
 }
@@ -1010,12 +1010,12 @@ impl Keywords {
         self.mapping.remove(name)
     }
 
-    fn reject_unexpected(&self, transform: &'static str) -> Result<(), TransformCallError> {
+    fn reject_unexpected(&self, transform: &str) -> Result<(), TransformCallError> {
         if self.mapping.is_empty() {
             Ok(())
         } else {
             Err(TransformCallError::UnexpectedKeywords {
-                transform,
+                transform: transform.to_owned(),
                 keywords: self.mapping.keys().cloned().collect(),
             })
         }

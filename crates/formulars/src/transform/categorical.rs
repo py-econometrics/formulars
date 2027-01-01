@@ -348,11 +348,11 @@ impl TransformDefinition for CategoricalDefinition {
         ArgumentCount::Exactly(1)
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "C"
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         self.selection
             .iter()
             .map(|selection| {

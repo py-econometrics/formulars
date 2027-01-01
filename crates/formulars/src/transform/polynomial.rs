@@ -58,7 +58,7 @@ impl PolynomialDefinition {
 }
 
 impl TransformDefinition for PolynomialDefinition {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "poly"
     }
 
@@ -70,7 +70,7 @@ impl TransformDefinition for PolynomialDefinition {
         ArgumentCount::Exactly(1)
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         BTreeMap::from([
             (
                 Self::DEGREE_PARAMETER,

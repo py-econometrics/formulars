@@ -510,7 +510,7 @@ pub struct TransformCall<'a> {
 }
 
 impl<'a> TransformCall<'a> {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'a str {
         self.transform.name()
     }
 
@@ -518,7 +518,7 @@ impl<'a> TransformCall<'a> {
         self.inputs.iter()
     }
 
-    pub fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    pub fn parameters(&self) -> BTreeMap<&'a str, ParameterValue> {
         self.transform.parameters()
     }
 

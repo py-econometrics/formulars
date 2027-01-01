@@ -155,7 +155,7 @@ fn fit_combinations(left: &Codes, right: &Codes) -> Result<InteractionState, Tra
 }
 
 impl TransformDefinition for InteractionDefinition {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "interaction"
     }
 

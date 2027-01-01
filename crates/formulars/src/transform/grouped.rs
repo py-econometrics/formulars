@@ -13,7 +13,7 @@ pub(crate) struct GroupedTransform {
 }
 
 impl TransformDefinition for GroupedTransform {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "G"
     }
 
@@ -25,7 +25,7 @@ impl TransformDefinition for GroupedTransform {
         ArgumentCount::Exactly(1 + self.loadings)
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         BTreeMap::from([(
             Self::INTERCEPT_PARAMETER,
             ParameterValue::Scalar(Scalar::from(self.intercept)),

@@ -133,7 +133,7 @@ pub(crate) enum Transform {
 }
 
 pub(crate) trait TransformDefinition {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
 
     fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
         call_name(self.name(), arguments.iter().copied())
@@ -179,7 +179,7 @@ pub(crate) trait TransformDefinition {
         false
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         BTreeMap::new()
     }
 }
@@ -197,7 +197,7 @@ impl Transform {
         }
     }
 
-    pub(crate) fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &str {
         self.definition().name()
     }
 
@@ -217,7 +217,7 @@ impl Transform {
         self.definition().commutes()
     }
 
-    pub(crate) fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    pub(crate) fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         self.definition().parameters()
     }
 
