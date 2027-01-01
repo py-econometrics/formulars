@@ -802,8 +802,8 @@ impl TransformCall {
     }
 }
 
-#[pyclass(frozen, skip_from_py_object, module = "formulars")]
-#[derive(Clone, Debug)]
+#[pyclass(frozen, eq, skip_from_py_object, module = "formulars")]
+#[derive(Clone, Debug, PartialEq)]
 struct TransformState {
     inner: formulars::TransformState,
 }

@@ -1,6 +1,6 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from inspect import ismethod
+from inspect import ismethod, signature
 from typing import Concatenate, TypeAlias
 
 import polars
@@ -59,10 +59,17 @@ class StatefulTransform:
     transform: Callable[Concatenate[TransformState, ...], TransformOutput]
 
     def __post_init__(self) -> None:
-        # A method could keep values on its object instead of in the state
+        # Disallow methods because they could change hidden state in `self`
+        # TODO: Is this too restrictive?
         if ismethod(self.fit) or ismethod(self.transform):
             raise TypeError(
                 "`fit` and `transform` must be functions, received a method"
+            )
+        fit, transform = signature(self.fit), signature(self.transform)
+        if [*fit.parameters.values()] != [*transform.parameters.values()][1:]:
+            raise TypeError(
+                "`transform` must take the state and then the parameters of `fit`, "
+                f"received {transform} and {fit}"
             )
 
 
