@@ -102,6 +102,17 @@ def test_children_belong_to_a_role(data):
         assert len(parent.children(Role.Independent)) == 0
 
 
+def test_operators_belong_to_a_role():
+    formula = formulars.parse("y - z ~ x*z + [a - b ~ c] | firm + year")[0]
+    assert formula.operators(Role.Dependent) == {"-"}
+    assert formula.operators(Role.Independent) == {"*", "+"}
+    assert formula.operators(Role.FixedEffect) == {"+"}
+    block = formula.children(Role.Independent)[0]
+    assert block.operators(Role.Dependent) == {"-"}
+    assert block.operators(Role.Independent) == set()
+    assert formulars.parse("I(y - z) ~ x")[0].operators(Role.Dependent) == set()
+
+
 def test_unfitted_fixed_effects_expose_group_loadings_and_intercept():
     formula = formulars.parse("y ~ x | firm:year[[z]]")[0]
     (effect,) = formula.fixed_effects

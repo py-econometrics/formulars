@@ -22,7 +22,7 @@ use winnow::Parser;
 use winnow::combinator::fail;
 use winnow::error::{ContextError, StrContext, StrContextValue};
 
-pub(crate) fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
+fn push_unique<T: PartialEq>(items: &mut Vec<T>, item: T) {
     if !items.contains(&item) {
         items.push(item);
     }
@@ -799,9 +799,11 @@ impl Term {
 pub(crate) struct Expression {
     terms: Vec<Term>,
     children: Vec<Formula>,
+    /// The operators between the terms, as they were written
+    pub(crate) operators: BTreeSet<&'static str>,
 }
 
-// Expression identity ignores term order.
+// Expression identity ignores term order and which operators were written.
 // This comparison relies on expressions containing no duplicate terms.
 impl PartialEq for Expression {
     fn eq(&self, other: &Self) -> bool {
@@ -828,6 +830,7 @@ impl Expression {
         let empty = Self {
             terms: Vec::new(),
             children,
+            operators: BTreeSet::new(),
         };
         empty.merge(terms)
     }
@@ -903,23 +906,27 @@ impl Expression {
 
     pub(crate) fn add(mut self, other: impl Into<Self>) -> Self {
         let other = other.into();
+        self.operators.extend(other.operators);
         self.children.extend(other.children);
         self.merge(other.terms)
     }
     pub(crate) fn subtract(mut self, other: impl Into<Self>) -> Self {
         let other = other.into();
+        self.operators.extend(&other.operators);
         self.terms.retain(|term| !other.terms.contains(term));
         self.children
             .retain(|child| !other.children.contains(child));
         self
     }
     pub(crate) fn interact(&self, other: &Self) -> Self {
-        Self::new(
-            self.terms
-                .iter()
-                .flat_map(|left| other.terms.iter().map(move |right| left.interact(right))),
-            Vec::new(),
-        )
+        let terms = self
+            .terms
+            .iter()
+            .flat_map(|left| other.terms.iter().map(move |right| left.interact(right)));
+        Self {
+            operators: self.operators.union(&other.operators).copied().collect(),
+            ..Self::new(terms, Vec::new())
+        }
     }
     pub(crate) fn interact_fully(self, other: Self) -> Self {
         let interactions = self.interact(&other);
@@ -967,6 +974,42 @@ impl Formula {
         self.expressions
             .get(&role)
             .map_or(&[], |expression| &expression.children)
+    }
+
+    /// The operators that were written between the terms of `role`, for example `-` for the
+    /// dependent variable of `y - z ~ x`.
+    ///
+    /// Operators in calls such as `I(y - z)`, in child formulas and between the arguments of
+    /// stepwise calls don't count. `**` is `^`. The text of a formula has other operators, since it
+    /// lists the expanded terms.
+    pub fn operators(&self, role: Role) -> BTreeSet<&'static str> {
+        self.expressions
+            .get(&role)
+            .map(|expression| expression.operators.clone())
+            .unwrap_or_default()
+    }
+
+    /// A fitted formula is saved as its expanded terms, without the operators that were written
+    fn without_operators(&self) -> Self {
+        let expressions = self.expressions.iter().map(|(&role, expression)| {
+            let children = expression.children.iter().map(Self::without_operators);
+            let terms = expression.terms.iter().cloned();
+            (role, Expression::new(terms, children.collect()))
+        });
+        Self {
+            expressions: expressions.collect(),
+        }
+    }
+
+    /// Adds the operators of an equal formula, which is not kept itself
+    pub(crate) fn add_operators(&mut self, equal: &Self) {
+        for (role, expression) in &mut self.expressions {
+            let equal = &equal.expressions[role];
+            expression.operators.extend(&equal.operators);
+            for (child, equal) in expression.children.iter_mut().zip(&equal.children) {
+                child.add_operators(equal);
+            }
+        }
     }
 
     pub fn fixed_effects(&self) -> impl Iterator<Item = FixedEffect> {
@@ -1043,7 +1086,7 @@ impl Formula {
             .collect();
 
         FittedFormula {
-            formula: self.clone(),
+            formula: self.without_operators(),
             expressions,
             selection: *selection,
         }
@@ -1846,14 +1889,15 @@ pub(crate) fn encode_fixed_effects(
             .cloned(),
     );
 
-    Expression::new(
-        expression
-            .terms
-            .into_iter()
-            .filter(|term| !term.is_intercept())
-            .map(|term| Term::fixed_effect(term.factors().to_vec(), loadings.clone(), intercept)),
-        expression.children,
-    )
+    let terms = expression
+        .terms
+        .into_iter()
+        .filter(|term| !term.is_intercept())
+        .map(|term| Term::fixed_effect(term.factors().to_vec(), loadings.clone(), intercept));
+    Expression {
+        operators: expression.operators,
+        ..Expression::new(terms, expression.children)
+    }
 }
 
 impl std::fmt::Display for ValidationError {

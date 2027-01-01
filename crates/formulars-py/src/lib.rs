@@ -275,6 +275,13 @@ impl Formula {
         }
     }
 
+    /// The operators that were written between the terms of `role`, such as `{"-"}` for the
+    /// dependent variable of `y - z ~ x`. Operators in calls such as `I(y - z)` don't count.
+    /// The text of a formula lists its expanded terms, so parsing it again gives other operators.
+    fn operators(&self, role: Role) -> BTreeSet<&'static str> {
+        self.inner.operators(role.into())
+    }
+
     #[getter]
     fn fixed_effects<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
         PyTuple::new(py, self.fixed_effect_terms().collect::<Vec<_>>())
