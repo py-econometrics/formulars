@@ -1,10 +1,12 @@
-use formulars::{ColumnSelection, SelectionError};
-use polars::prelude::{DataFrame, IntoSeries, PlSmallStr, Scalar};
+use formulars::{ColumnSelection, ModelError, SelectionError, TransformError};
+use polars::prelude::{Column, DataFrame, IntoColumn, IntoSeries, PlSmallStr, Scalar};
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyIndexError, PyKeyError, PySyntaxError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyString, PyTuple};
 use pyo3_polars::{PyDataFrame, PySeries};
-use std::collections::BTreeSet;
+use std::any::Any;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[pymodule]
@@ -13,7 +15,7 @@ mod _formulars {
     use super::{
         BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFormula,
         FittedFormulas, FittedTerm, FixedEffect, Formula, FormulaColumn, Formulas, Role, Term,
-        TransformCall, TransformState, parse, parse_many,
+        TransformCall, TransformState,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -26,6 +28,182 @@ mod _formulars {
     }
 }
 
+#[derive(Debug, FromPyObject, IntoPyObject)]
+#[pyo3(transparent)]
+struct PythonTransform {
+    object: Py<PyAny>,
+}
+
+impl PythonTransform {
+    fn is_stateful(&self, py: Python<'_>) -> PyResult<bool> {
+        let class = py.import("formulars")?.getattr("StatefulTransform")?;
+        self.object.bind(py).is_instance(&class)
+    }
+}
+
+impl formulars::StatelessTransform for PythonTransform {
+    fn transform(
+        &self,
+        call: &formulars::UserCall,
+    ) -> Result<formulars::Components<Column>, formulars::UserError> {
+        Python::attach(|py| {
+            let (arguments, keywords) = python_arguments(py, call)?;
+            let output = self.object.bind(py).call(arguments, Some(&keywords))?;
+            Ok(python_output(output)?)
+        })
+    }
+}
+
+impl formulars::StatefulTransform for PythonTransform {
+    fn fit(
+        &self,
+        call: &formulars::UserCall,
+    ) -> Result<formulars::TransformState, formulars::UserError> {
+        Python::attach(|py| {
+            let (arguments, keywords) = python_arguments(py, call)?;
+            let transform = self.object.bind(py);
+            let state = transform.call_method("fit", arguments, Some(&keywords))?;
+            match state.cast::<TransformState>() {
+                Ok(state) => Ok(state.get().inner.clone()),
+                Err(_) => Ok(type_error("a TransformState", &state)?),
+            }
+        })
+    }
+
+    fn transform(
+        &self,
+        state: &formulars::TransformState,
+        columns: &[Column],
+    ) -> Result<formulars::Components<Column>, formulars::UserError> {
+        Python::attach(|py| {
+            let inner = state.clone();
+            let mut arguments = vec![TransformState { inner }.into_bound_py_any(py)?];
+            for column in columns {
+                arguments.push(python_series(py, column)?);
+            }
+            let arguments = PyTuple::new(py, arguments)?;
+            let output = self.object.bind(py).call_method1("transform", arguments)?;
+            Ok(python_output(output)?)
+        })
+    }
+}
+
+fn python_series<'py>(py: Python<'py>, column: &Column) -> PyResult<Bound<'py, PyAny>> {
+    PySeries(column.as_materialized_series().clone()).into_bound_py_any(py)
+}
+
+fn python_arguments<'py>(
+    py: Python<'py>,
+    call: &formulars::UserCall,
+) -> PyResult<(Bound<'py, PyTuple>, Bound<'py, PyDict>)> {
+    let arguments = call.arguments.iter().map(|argument| match argument {
+        formulars::UserArgument::Input(column) => Ok(python_series(py, column)?.unbind()),
+        formulars::UserArgument::Literal(value) => scalar_to_python(py, value),
+    });
+    let arguments = PyTuple::new(py, arguments.collect::<PyResult<Vec<_>>>()?)?;
+    Ok((arguments, parameters_to_python(py, &call.keywords)?))
+}
+
+fn python_output(output: Bound<'_, PyAny>) -> PyResult<formulars::Components<Column>> {
+    if let Ok(PySeries(series)) = output.extract() {
+        return Ok(formulars::Components::Single(series.into_column()));
+    }
+    if let Ok(PyDataFrame(frame)) = output.extract() {
+        let columns = frame.into_columns().into_iter().map(|column| {
+            let name = Scalar::from(column.name().clone());
+            (formulars::ComponentKey::Scalar(name), column)
+        });
+        return Ok(formulars::Components::Expanded(columns.collect()));
+    }
+    type_error("a Series or DataFrame", &output)
+}
+
+struct PythonStateValue(formulars::StateValue);
+
+impl<'py> FromPyObject<'_, 'py> for PythonStateValue {
+    type Error = PyErr;
+
+    fn extract(value: Borrowed<'_, 'py, PyAny>) -> PyResult<Self> {
+        if let Ok(PyDataFrame(frame)) = value.extract() {
+            return Ok(Self(formulars::StateValue::DataFrame(frame)));
+        }
+        let polars = value.py().import("polars")?;
+        let PySeries(series) = polars.call_method1("Series", ([value],))?.extract()?;
+        // Polars stores an unknown object as the bytes of its memory address
+        if series.dtype().is_binary() {
+            return type_error("a number, text, date, Series or DataFrame", &value);
+        }
+        Ok(Self(formulars::StateValue::Scalar(series.first())))
+    }
+}
+
+impl<'py> IntoPyObject<'py> for PythonStateValue {
+    type Target = PyAny;
+    type Output = Bound<'py, PyAny>;
+    type Error = PyErr;
+
+    fn into_pyobject(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self.0 {
+            formulars::StateValue::Scalar(value) => {
+                scalar_to_python(py, &value)?.into_bound_py_any(py)
+            }
+            formulars::StateValue::DataFrame(frame) => PyDataFrame(frame).into_bound_py_any(py),
+        }
+    }
+}
+
+type PythonTransforms = BTreeMap<String, PythonTransform>;
+
+fn user_transform(
+    py: Python<'_>,
+    name: &str,
+    transform: PythonTransform,
+) -> PyResult<formulars::UserTransform> {
+    if transform.is_stateful(py)? {
+        Ok(formulars::UserTransform::Stateful(Arc::new(transform)))
+    } else if transform.object.bind(py).is_callable() {
+        Ok(formulars::UserTransform::Stateless(Arc::new(transform)))
+    } else {
+        let expected = format!("a function or a StatefulTransform as `{name}`");
+        type_error(&expected, transform.object.bind(py))
+    }
+}
+
+fn user_transforms(
+    py: Python<'_>,
+    transforms: PythonTransforms,
+) -> PyResult<formulars::UserTransforms> {
+    let transforms = transforms
+        .into_iter()
+        .map(|(name, transform)| {
+            let transform = user_transform(py, &name, transform)?;
+            Ok((name, transform))
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    formulars::UserTransforms::new(transforms).map_err(value_error)
+}
+
+fn python_transforms<'a>(
+    py: Python<'_>,
+    formulas: impl IntoIterator<Item = &'a formulars::Formula>,
+) -> PythonTransforms {
+    formulars::UserTransforms::from_formulas(formulas)
+        .transforms()
+        .iter()
+        .filter_map(|(name, transform)| {
+            let transform: &dyn Any = match transform {
+                formulars::UserTransform::Stateless(transform) => transform.as_ref(),
+                formulars::UserTransform::Stateful(transform) => transform.as_ref(),
+            };
+            let object = transform
+                .downcast_ref::<PythonTransform>()?
+                .object
+                .clone_ref(py);
+            Some((name.to_owned(), PythonTransform { object }))
+        })
+        .collect()
+}
+
 /// Skip columns of a Python `DataFrame` that are not needed
 fn read_columns(data: &Bound<'_, PyAny>, names: &BTreeSet<PlSmallStr>) -> PyResult<DataFrame> {
     // `data[[]]` would return every column without its rows
@@ -35,20 +213,6 @@ fn read_columns(data: &Bound<'_, PyAny>, names: &BTreeSet<PlSmallStr>) -> PyResu
     let names = names.iter().map(PlSmallStr::as_str).collect::<Vec<_>>();
     let PyDataFrame(selected) = data.get_item(names).map_err(value_error)?.extract()?;
     Ok(selected)
-}
-
-#[pyfunction]
-fn parse(formulas: &str) -> PyResult<Formulas> {
-    formulars::parse(formulas)
-        .map(|inner| Formulas { inner })
-        .map_err(syntax_error)
-}
-
-#[pyfunction]
-fn parse_many(formulas: Vec<String>) -> PyResult<Formulas> {
-    formulars::parse_many(formulas.iter().map(String::as_str))
-        .map(|inner| Formulas { inner })
-        .map_err(syntax_error)
 }
 
 #[pyclass(frozen, module = "formulars")]
@@ -66,10 +230,31 @@ impl Formula {
 
 #[pymethods]
 impl Formula {
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyAny>, (Formulas, usize))> {
+    #[new]
+    #[pyo3(signature = (formula, transforms = None))]
+    fn new(py: Python<'_>, formula: &str, transforms: Option<PythonTransforms>) -> PyResult<Self> {
+        let transforms = user_transforms(py, transforms.unwrap_or_default())?;
+        formulars::parse_one(formula, &transforms)
+            .map(|inner| Self { inner })
+            .map_err(syntax_error)
+    }
+
+    /// The arguments of `new` for loading a pickle, see
+    /// <https://docs.python.org/3/library/pickle.html#object.__getnewargs__>
+    fn __getnewargs__(&self, py: Python<'_>) -> (String, PythonTransforms) {
+        (self.inner.to_string(), python_transforms(py, [&self.inner]))
+    }
+
+    #[pyo3(signature = (data, *, full_rank = true))]
+    fn fit(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+        full_rank: bool,
+    ) -> PyResult<BuiltFormula> {
         let inner = std::iter::once(self.inner.clone()).collect();
-        let getitem = py.import("operator")?.getattr("getitem")?;
-        Ok((getitem, (Formulas { inner }, 0)))
+        let models = Formulas { inner }.fit(py, data, full_rank)?;
+        models.__getitem__(FormulaKey::Index(0))
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -109,9 +294,22 @@ struct Formulas {
 
 #[pymethods]
 impl Formulas {
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyAny>, (Vec<String>,))> {
+    #[new]
+    #[pyo3(signature = (formulas, transforms = None))]
+    fn new(
+        py: Python<'_>,
+        formulas: Vec<String>,
+        transforms: Option<PythonTransforms>,
+    ) -> PyResult<Self> {
+        let transforms = user_transforms(py, transforms.unwrap_or_default())?;
+        formulars::parse_many(formulas.iter().map(String::as_str), &transforms)
+            .map(|inner| Self { inner })
+            .map_err(syntax_error)
+    }
+
+    fn __getnewargs__(&self, py: Python<'_>) -> (Vec<String>, PythonTransforms) {
         let sources = self.inner.iter().map(ToString::to_string).collect();
-        Ok((py.import("formulars")?.getattr("parse")?, (sources,)))
+        (sources, python_transforms(py, self.inner.iter()))
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -157,7 +355,7 @@ impl Formulas {
         };
         py.detach(|| self.inner.fit(&data, selection))
             .map(|inner| BuiltFormulas { inner })
-            .map_err(value_error)
+            .map_err(model_error)
     }
 }
 
@@ -169,21 +367,22 @@ struct FittedFormulas {
 #[pymethods]
 impl FittedFormulas {
     #[new]
-    fn new(saved: &[u8]) -> PyResult<Self> {
-        formulars::FittedFormulas::restore(saved)
+    fn new(py: Python<'_>, saved: &[u8], transforms: PythonTransforms) -> PyResult<Self> {
+        formulars::FittedFormulas::restore_with(saved, &user_transforms(py, transforms)?)
             .map(|inner| Self { inner })
             .map_err(value_error)
     }
 
-    fn __reduce__<'py>(
+    fn __getnewargs__<'py>(
         &self,
         py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyType>, (Bound<'py, PyBytes>,))> {
+    ) -> PyResult<(Bound<'py, PyBytes>, PythonTransforms)> {
         let saved = self
             .inner
             .save()
             .map_err(|error| PyTypeError::new_err(error.to_string()))?;
-        Ok((py.get_type::<Self>(), (PyBytes::new(py, &saved),)))
+        let formulas = self.inner.iter().map(formulars::FittedFormula::formula);
+        Ok((PyBytes::new(py, &saved), python_transforms(py, formulas)))
     }
 
     fn __copy__(slf: Py<Self>) -> Py<Self> {
@@ -226,7 +425,7 @@ impl FittedFormulas {
         let data = read_columns(data, &self.inner.input_names())?;
         py.detach(|| self.inner.transform(&data))
             .map(|inner| BuiltFormulas { inner })
-            .map_err(value_error)
+            .map_err(model_error)
     }
 
     fn select(&self, roles: RoleSelection) -> PyResult<Self> {
@@ -281,7 +480,7 @@ impl FittedFormula {
         let data = read_columns(data, &self.inner.input_names())?;
         py.detach(|| self.inner.transform(&data))
             .map(|inner| BuiltFormula { inner })
-            .map_err(value_error)
+            .map_err(model_error)
     }
 
     fn select(&self, roles: RoleSelection) -> PyResult<Self> {
@@ -380,7 +579,7 @@ impl BuiltFormulas {
         let data = read_columns(data, &self.inner.input_names())?;
         py.detach(|| self.inner.transform(&data))
             .map(|inner| Self { inner })
-            .map_err(value_error)
+            .map_err(model_error)
     }
 
     fn select(&self, roles: RoleSelection) -> PyResult<Self> {
@@ -456,7 +655,7 @@ impl BuiltFormula {
         let data = read_columns(data, &self.inner.input_names())?;
         py.detach(|| self.inner.transform(&data))
             .map(|inner| Self { inner })
-            .map_err(value_error)
+            .map_err(model_error)
     }
 
     fn select(&self, roles: RoleSelection) -> PyResult<Self> {
@@ -594,13 +793,7 @@ impl TransformCall {
 
     #[getter]
     fn parameters<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let parameters = PyDict::new(py);
-
-        for (name, value) in &self.call().parameters() {
-            parameters.set_item(name, parameter_to_python(py, value)?)?;
-        }
-
-        Ok(parameters)
+        parameters_to_python(py, &self.call().parameters())
     }
 
     #[getter]
@@ -609,14 +802,32 @@ impl TransformCall {
     }
 }
 
-#[pyclass(frozen, skip_from_py_object, module = "formulars")]
-#[derive(Clone, Debug)]
+#[pyclass(frozen, eq, skip_from_py_object, module = "formulars")]
+#[derive(Clone, Debug, PartialEq)]
 struct TransformState {
     inner: formulars::TransformState,
 }
 
 #[pymethods]
 impl TransformState {
+    #[new]
+    #[pyo3(signature = (**values))]
+    fn new(values: Option<BTreeMap<String, PythonStateValue>>) -> Self {
+        let values = values
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, PythonStateValue(value))| (name, value));
+        Self {
+            inner: formulars::TransformState::new(values),
+        }
+    }
+
+    /// Allows `**state`
+    fn keys<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+        let names = self.inner.iter().map(|(name, _)| name).collect::<Vec<_>>();
+        PyTuple::new(py, names)
+    }
+
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
         repr(
             py,
@@ -626,23 +837,17 @@ impl TransformState {
         )
     }
 
-    fn __getitem__(&self, py: Python<'_>, name: &str) -> PyResult<Py<PyAny>> {
+    fn __getitem__(&self, name: &str) -> PyResult<PythonStateValue> {
         let value = self
             .inner
             .get(name)
             .ok_or_else(|| PyKeyError::new_err(name.to_owned()))?;
 
-        match value {
-            formulars::StateValue::Scalar(value) => scalar_to_python(py, value),
-            formulars::StateValue::DataFrame(frame) => {
-                Ok(PyDataFrame(frame.clone()).into_pyobject(py)?.unbind())
-            }
-        }
+        Ok(PythonStateValue(value.clone()))
     }
 
     fn __iter__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyIterator>> {
-        let names = self.inner.iter().map(|(name, _)| name).collect::<Vec<_>>();
-        PyTuple::new(py, names)?.try_iter()
+        self.keys(py)?.try_iter()
     }
 
     fn __len__(&self) -> usize {
@@ -888,12 +1093,39 @@ impl FactorContribution {
 
     #[getter]
     fn key(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        component_key_to_python(py, self.inner.key())
+        match self.inner.key() {
+            Some(key) => component_key_to_python(py, key),
+            None => Ok(py.None()),
+        }
     }
 }
 
 fn value_error(error: impl ToString) -> PyErr {
     PyValueError::new_err(error.to_string())
+}
+
+/// Exceptions of user-defined transforms name the call
+fn model_error(error: ModelError) -> PyErr {
+    if let ModelError::TransformCall {
+        call,
+        error: TransformError::User(exception),
+    } = &error
+        && let Some(exception) = exception.downcast_ref::<PyErr>()
+    {
+        return Python::attach(|py| {
+            let note = format!("raised in the call `{call}` of a formula");
+            // If the note can't be added, raise the exception without it
+            let _ = exception.add_note(py, note);
+            exception.clone_ref(py)
+        });
+    }
+    value_error(error)
+}
+
+fn type_error<T>(expected: &str, received: &Bound<'_, PyAny>) -> PyResult<T> {
+    let received = received.get_type().name()?;
+    let message = format!("expected {expected}, received {received}");
+    Err(PyTypeError::new_err(message))
 }
 
 fn syntax_error(error: impl ToString) -> PyErr {
@@ -951,13 +1183,21 @@ fn parameter_to_python(py: Python<'_>, value: &formulars::ParameterValue) -> PyR
             Ok(PyList::new(py, values)?.into_any().unbind())
         }
         formulars::ParameterValue::Map(entries) => {
-            let map = PyDict::new(py);
-            for (name, value) in entries {
-                map.set_item(name.as_str(), parameter_to_python(py, value)?)?;
-            }
-            Ok(map.into_any().unbind())
+            let entries = entries.iter().map(|(name, value)| (name, value));
+            Ok(parameters_to_python(py, entries)?.into_any().unbind())
         }
     }
+}
+
+fn parameters_to_python<'py, 'a>(
+    py: Python<'py>,
+    parameters: impl IntoIterator<Item = (impl AsRef<str>, &'a formulars::ParameterValue)>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let map = PyDict::new(py);
+    for (name, value) in parameters {
+        map.set_item(name.as_ref(), parameter_to_python(py, value)?)?;
+    }
+    Ok(map)
 }
 
 fn scalar_to_python(py: Python<'_>, value: &Scalar) -> PyResult<Py<PyAny>> {
@@ -969,7 +1209,6 @@ fn scalar_to_python(py: Python<'_>, value: &Scalar) -> PyResult<Py<PyAny>> {
 
 fn component_key_to_python(py: Python<'_>, key: &formulars::ComponentKey) -> PyResult<Py<PyAny>> {
     match key {
-        formulars::ComponentKey::None => Ok(py.None()),
         formulars::ComponentKey::Scalar(value) => scalar_to_python(py, value),
         formulars::ComponentKey::Tuple(keys) => {
             let items = keys
