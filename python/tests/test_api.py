@@ -402,9 +402,9 @@ def test_pickling_a_selection_raises_type_error(data):
             pickle.dumps(value)
 
 
-@pytest.mark.parametrize("fitted", [polars.String, polars.Enum(["b", "a", "c"])])
+@pytest.mark.parametrize("fitted", [polars.String, polars.Enum(["a", "b", "c"])])
 @pytest.mark.parametrize(
-    "changed", [polars.String, polars.Categorical, polars.Enum(["a", "b", "new"])]
+    "changed", [polars.String, polars.Categorical, polars.Enum(["new", "b", "a"])]
 )
 def test_text_and_categories_are_compared_by_their_text(fitted, changed):
     data = polars.DataFrame({"g": polars.Series(["a", "b", "c"], dtype=fitted)})
