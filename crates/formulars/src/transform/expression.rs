@@ -5,21 +5,30 @@ use polars::prelude::{DataFrame, DataType, Expr, Field, IntoLazy, col, lit};
 
 #[derive(Clone, Copy, Debug)]
 enum ExpressionBuilder {
-    Unary(fn(Expr) -> Expr),
-    Binary(fn(Expr, Expr) -> Expr),
-    /// A binary operation applied from the left to two or more arguments
-    LeftAssociative(fn(Expr, Expr) -> Expr),
-    /// A left-associative operation whose arguments may be reordered and regrouped
-    Commutative(fn(Expr, Expr) -> Expr),
+    /// A single-argument function, e.g. `log(x)`
+    UnaryFunction(fn(Expr) -> Expr),
+    /// An arithmetic operator, e.g. `x + z`
+    Operator(Grouping, fn(Expr, Expr) -> Expr),
+}
+
+/// How an operator applies to its arguments
+#[derive(Clone, Copy, Debug)]
+enum Grouping {
+    /// To exactly two arguments
+    Binary,
+    /// From the left to two or more arguments
+    Left,
+    /// As [`Self::Left`], but the arguments may be reordered and regrouped
+    Commutative,
 }
 
 impl ExpressionBuilder {
     fn argument_count(self) -> ArgumentCount {
         match self {
-            Self::Unary(_) => ArgumentCount::Exactly(1),
-            Self::Binary(_) => ArgumentCount::Exactly(2),
+            Self::UnaryFunction(_) => ArgumentCount::Exactly(1),
+            Self::Operator(Grouping::Binary, _) => ArgumentCount::Exactly(2),
             // Nested calls are flattened, so there is no upper limit
-            Self::LeftAssociative(_) | Self::Commutative(_) => ArgumentCount::AtLeast(2),
+            Self::Operator(Grouping::Left | Grouping::Commutative, _) => ArgumentCount::AtLeast(2),
         }
     }
 
@@ -27,11 +36,8 @@ impl ExpressionBuilder {
     fn build(self, inputs: &[Expr]) -> Expr {
         let first = inputs[0].clone();
         match self {
-            Self::Unary(operation) => operation(first),
-            Self::Binary(operation) => operation(first, inputs[1].clone()),
-            Self::LeftAssociative(operation) | Self::Commutative(operation) => {
-                inputs[1..].iter().cloned().fold(first, operation)
-            }
+            Self::UnaryFunction(function) => function(first),
+            Self::Operator(_, operator) => inputs[1..].iter().cloned().fold(first, operator),
         }
     }
 }
@@ -83,12 +89,15 @@ impl TransformDefinition for ExpressionTransform {
     fn associates_left(&self) -> bool {
         matches!(
             self.build,
-            ExpressionBuilder::LeftAssociative(_) | ExpressionBuilder::Commutative(_)
+            ExpressionBuilder::Operator(Grouping::Left | Grouping::Commutative, _)
         )
     }
 
     fn commutes(&self) -> bool {
-        matches!(self.build, ExpressionBuilder::Commutative(_))
+        matches!(
+            self.build,
+            ExpressionBuilder::Operator(Grouping::Commutative, _)
+        )
     }
 
     fn name(&self) -> &str {
@@ -100,50 +109,54 @@ impl ExpressionTransform {
     pub(crate) const LOG: Self = Self {
         name: "log",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(|x| x.log(lit(std::f64::consts::E))),
+        build: ExpressionBuilder::UnaryFunction(|x| x.log(lit(std::f64::consts::E))),
     };
 
     pub(crate) const EXP: Self = Self {
         name: "exp",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(Expr::exp),
+        build: ExpressionBuilder::UnaryFunction(Expr::exp),
     };
 
     pub(crate) const SQRT: Self = Self {
         name: "sqrt",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(Expr::sqrt),
+        build: ExpressionBuilder::UnaryFunction(Expr::sqrt),
     };
 
     pub(crate) const ADD: Self = Self {
         name: "add",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Commutative(|x, z| x + z),
+        build: ExpressionBuilder::Operator(Grouping::Commutative, |x, z| x + z),
     };
 
     pub(crate) const SUB: Self = Self {
         name: "sub",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::LeftAssociative(|x, z| x - z),
+        build: ExpressionBuilder::Operator(Grouping::Left, |x, z| x - z),
     };
 
     pub(crate) const MUL: Self = Self {
         name: "mul",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Commutative(|x, z| x * z),
+        build: ExpressionBuilder::Operator(Grouping::Commutative, |x, z| x * z),
     };
 
     pub(crate) const DIV: Self = Self {
         name: "div",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::LeftAssociative(|x, z| x / z),
+        build: ExpressionBuilder::Operator(Grouping::Left, |x, z| x / z),
     };
 
     pub(crate) const POW: Self = Self {
         name: "pow",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Binary(|x, z| x.pow(z)),
+        build: ExpressionBuilder::Operator(Grouping::Binary, |x, z| x.pow(z)),
     };
+
+    pub(crate) fn is_arithmetic(&self) -> bool {
+        matches!(self.build, ExpressionBuilder::Operator(..))
+    }
 
     fn validate_inputs(&self, inputs: &PreparedInput) -> Result<(), TransformError> {
         for field in &inputs.fields {
