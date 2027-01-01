@@ -2,11 +2,10 @@ use super::input::{PreparedInput, output_column_name};
 use super::state::{ExportState, TransformState};
 use super::{ArgumentCount, ParameterValue, Transform, TransformDefinition, TransformError};
 use crate::fit::Definition;
-use crate::formula::column_validity;
 use crate::parse::{is_built_in, is_identifier};
 use crate::render::render_label;
 use crate::{Components, Formula, Term};
-use polars::prelude::{Column, DataFrame, IntoLazy, PlSmallStr, Scalar, all_horizontal};
+use polars::prelude::{Column, DataFrame, PlSmallStr, Scalar};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -160,24 +159,6 @@ impl UserDefinition {
             return Err(TransformError::User(message.into()));
         }
         let frame = DataFrame::new(rows, columns)?;
-        // Rows with a missing or infinite argument are left out to avoid learning invalid state
-        // Raise if user-defined transform makes invalid values valid to prevent silently ignoring them
-        // TODO: This means that currently fillna is rejected and should happen outside of `formulars`
-        let finite = |column: &Column| column_validity(column.name().clone(), false);
-        let arguments = input.frame.columns().iter().map(finite).collect::<Vec<_>>();
-        let values = frame.columns().iter().map(finite).collect::<Vec<_>>();
-        let filled = input
-            .frame
-            .hstack(frame.columns())?
-            .lazy()
-            .filter(all_horizontal(arguments)?.not())
-            .filter(all_horizontal(values)?)
-            .collect()?;
-        if filled.height() > 0 {
-            let message = "returned values for rows that are left out because of missing or \
-                           infinite values";
-            return Err(TransformError::User(message.into()));
-        }
         Ok((components, frame))
     }
 }
