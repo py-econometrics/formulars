@@ -83,6 +83,9 @@ impl FactorData {
     }
 
     pub(crate) fn nullify_rows(&mut self, valid: &Bitmap) {
+        if valid.unset_bits() == 0 {
+            return;
+        }
         if let Some(codes) = &mut self.codes {
             codes.codes = nullify_rows(&codes.codes, valid);
         }

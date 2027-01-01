@@ -1687,11 +1687,18 @@ pub(crate) fn evaluate_terms(
     for same_depth in scheduled.chunk_by(|a, b| a.stateful_depth() == b.stateful_depth()) {
         let evaluated = factors.len();
         factors = evaluate_factors(same_depth, factors, data, mode)?;
-        if let Some(rows) = valid_rows(&factors[evaluated..], &must_be_finite)? {
+        // Leave out rows that are invalid at a lower depth from the new factors
+        for factor in &mut factors[evaluated..] {
+            factor.output.nullify_rows(&valid);
+        }
+        // Leave out rows that are only invalid at this depth from all factors
+        if let Some(rows) = valid_rows(&factors[evaluated..], &must_be_finite)?
+            && rows != valid
+        {
             for factor in &mut factors {
                 factor.output.nullify_rows(&rows);
             }
-            valid = &valid & &rows;
+            valid = rows;
         }
     }
     // Plain columns of labels are already encoded, and other factors need an explicit `C`
