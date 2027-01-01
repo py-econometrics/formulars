@@ -103,6 +103,7 @@ fn python_transforms<'a>(
         .filter_map(|(name, transform)| {
             let transform: &dyn Any = match transform {
                 formulars::UserTransform::Stateless(transform) => transform.as_ref(),
+                formulars::UserTransform::Stateful(transform) => transform.as_ref(),
             };
             let PythonTransform(object) = transform.downcast_ref()?;
             Some((name.to_owned(), PythonTransform(object.clone_ref(py))))

@@ -1690,6 +1690,11 @@ pub(crate) fn evaluate_terms(
             valid = &valid & &rows;
         }
         factors.extend(new);
+        if valid.unset_bits() > 0 {
+            for factor in same_depth {
+                reject_filled_rows(factor, &factors, &must_be_finite)?;
+            }
+        }
         for factor in &mut factors {
             factor.output.nullify_rows(&valid);
         }
@@ -1703,8 +1708,37 @@ pub(crate) fn evaluate_terms(
     Ok(BuiltFactors { factors, valid })
 }
 
-fn valid_rows(
-    factors: &[BuiltFactor],
+fn reject_filled_rows(
+    factor: &Arc<Factor>,
+    evaluated: &[BuiltFactor],
+    must_be_finite: &[&Arc<Factor>],
+) -> Result<(), ModelError> {
+    let Some(TransformCall {
+        transform: Transform::User(_),
+        inputs,
+    }) = factor.call()
+    else {
+        return Ok(());
+    };
+    // Rows with a missing or infinite argument are left out to avoid learning invalid state
+    // Raise if user-defined transform makes invalid values valid to prevent silently ignoring them
+    // TODO: This means that currently fillna is rejected and should happen outside of `formulars`
+    let arguments = inputs.iter().map(|input| lookup_factor(evaluated, input));
+    let Some(arguments) = valid_rows(arguments, must_be_finite)? else {
+        return Ok(());
+    };
+    let output = valid_rows([lookup_factor(evaluated, factor)], must_be_finite)?
+        .unwrap_or_else(|| Bitmap::new_with_value(true, arguments.len()));
+    if output.intersects_with(&!&arguments) {
+        let message = "returned values for rows that are left out because of missing or \
+                       infinite values";
+        return call_result(factor, Err(TransformError::User(message.into())));
+    }
+    Ok(())
+}
+
+fn valid_rows<'a>(
+    factors: impl IntoIterator<Item = &'a BuiltFactor>,
     must_be_finite: &[&Arc<Factor>],
 ) -> Result<Option<Bitmap>, TransformError> {
     let mut validity = Vec::new();

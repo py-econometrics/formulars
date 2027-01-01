@@ -1,13 +1,14 @@
 use polars::prelude::{DataFrame, Scalar};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum StateValue {
     Scalar(Scalar),
     DataFrame(DataFrame),
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TransformState {
     fields: BTreeMap<String, StateValue>,
 }
