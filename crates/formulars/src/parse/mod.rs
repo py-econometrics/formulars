@@ -297,7 +297,14 @@ fn parse_factor(cursor: &mut Input<'_>) -> ModalResult<Factor> {
 /// Parses arithmetic expressions, e.g. `I(x + z)` or `{x*z}`
 fn parse_marked_arithmetic(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let close = alt(((ARITHMETIC_NAME, '(').value(')'), '{'.value('}'))).parse_next(cursor)?;
-    cut_err(terminated(parse_arithmetic, close)).parse_next(cursor)
+    cut_err(terminated(parse_arithmetic, close).try_map(|factor| {
+        if is_arithmetic(&factor) {
+            Ok(factor)
+        } else {
+            Err(ConstructionError::NoArithmetic)
+        }
+    }))
+    .parse_next(cursor)
 }
 
 fn parse_column(cursor: &mut Input<'_>) -> ModalResult<Factor> {
@@ -423,6 +430,15 @@ fn arithmetic(transform: ExpressionTransform, left: Factor, right: Factor) -> Fa
     Factor::from_call(Transform::Expression(transform), arguments)
 }
 
+/// Whether the outermost call is an arithmetic operation, unlike in `log(x + 1)`
+fn is_arithmetic(factor: &Factor) -> bool {
+    matches!(
+        &factor.kind,
+        FactorKind::Call { transform: Transform::Expression(transform), .. }
+            if transform.is_arithmetic()
+    )
+}
+
 fn parse_transform_argument_keyword(cursor: &mut Input<'_>) -> ModalResult<TransformCallArgument> {
     let name = terminated(
         take_while(1.., is_identifier_character),
@@ -442,12 +458,16 @@ fn parse_transform_argument_keyword(cursor: &mut Input<'_>) -> ModalResult<Trans
 #[derive(Debug, PartialEq, Eq)]
 enum ConstructionError {
     Unsupported,
+    NoArithmetic,
 }
 
 impl std::fmt::Display for ConstructionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unsupported => f.write_str("operation is not supported"),
+            Self::NoArithmetic => f.write_str(
+                "`I(...)` and `{...}` must contain an arithmetic operation, e.g. `I(x**2)`",
+            ),
         }
     }
 }
@@ -1278,8 +1298,7 @@ mod tests {
         }
         for source in [
             "", "1", "0", "1 + x", "x + z", "x - z", "x - 1", "0 + x", "x + x", "-x", "x^2", "x*z",
-            "x - x", "y ~ x", "x | f", "sw(x, z)", "[a ~ z]", "log(x", "x z", "I(1)", "I(1.5)",
-            "log(2)",
+            "x - x", "y ~ x", "x | f", "sw(x, z)", "[a ~ z]", "log(x", "x z", "I(2*3)", "log(2)",
         ] {
             assert!(parse_term(source).is_err(), "{source}");
         }
@@ -1384,9 +1403,30 @@ mod tests {
                 "y ~ i(f, x + 1) | g[x^2]",
                 "y ~ C(f):add(1, x) | g[pow(x, 2)]",
             ),
-            ("y ~ I(x)", "y ~ x"),
+            ("y ~ x:I(-x)", "y ~ mul(-1, x):x"),
+            ("y ~ I((x + z))", "y ~ add(x, z)"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
+        }
+    }
+
+    #[test]
+    fn markers_without_arithmetic_are_rejected() {
+        for source in [
+            "I(x)",
+            "{x}",
+            "I((x))",
+            "I(2)",
+            "I(log(x + 1))",
+            "x:I(x)",
+            "(x + I(x))^2",
+            "C(I(x))",
+            "i(g, I(x))",
+            "z | I(f)",
+            "z | f[I(x)]",
+        ] {
+            let error = parse(&format!("y ~ {source}")).unwrap_err().to_string();
+            assert!(error.contains("arithmetic operation"), "{source}: {error}");
         }
     }
 
