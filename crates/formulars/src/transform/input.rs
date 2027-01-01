@@ -1,5 +1,5 @@
 use super::TransformError;
-use polars::prelude::{Column, DataFrame, Field, PlSmallStr};
+use polars::prelude::{Column, DataFrame, DataType, Field, PlSmallStr};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArgumentCount {
@@ -75,6 +75,19 @@ impl PreparedInput {
         })
     }
 
+    pub(super) fn to_numeric(&self) -> Result<Self, TransformError> {
+        let columns = self
+            .frame
+            .columns()
+            .iter()
+            .zip(&self.fields)
+            .map(|(column, field)| numeric_column(field.name(), column))
+            .collect::<Result<_, _>>()?;
+        let frame = DataFrame::new(self.frame.height(), columns)?;
+        let fields = self.fields.clone();
+        Ok(Self { frame, fields })
+    }
+
     pub(super) fn single(&self) -> Result<(&Field, &Column), TransformError> {
         let [field] = self.fields.as_slice() else {
             return Err(TransformError::InputCountMismatch {
@@ -86,12 +99,14 @@ impl PreparedInput {
     }
 }
 
-pub(crate) fn validate_numeric_field(field: &Field) -> Result<(), TransformError> {
-    if !field.dtype().is_primitive_numeric() {
-        return Err(TransformError::NonNumericInput {
-            name: field.name().clone(),
-            actual: field.dtype().to_string(),
-        });
+/// Reads `column` as numbers, where a Boolean is 0/1
+pub(crate) fn numeric_column(name: &PlSmallStr, column: &Column) -> Result<Column, TransformError> {
+    match column.dtype() {
+        DataType::Boolean => Ok(column.cast(&DataType::Float64)?),
+        dtype if dtype.is_primitive_numeric() => Ok(column.clone()),
+        dtype => Err(TransformError::NonNumericInput {
+            name: name.clone(),
+            actual: dtype.to_string(),
+        }),
     }
-    Ok(())
 }
