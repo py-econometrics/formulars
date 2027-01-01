@@ -869,19 +869,8 @@ impl Expression {
         self.terms.iter().any(Term::is_intercept)
     }
 
-    pub(crate) fn has_fixed_effect_intercept(&self) -> bool {
-        self.terms.iter().any(|term| {
-            term.as_fixed_effect()
-                .is_some_and(|effect| effect.intercept)
-        })
-    }
-
     pub(crate) fn is_empty(&self) -> bool {
         self.terms.is_empty() && self.children.is_empty()
-    }
-
-    pub(crate) fn without_intercept(self) -> Self {
-        self.subtract(Term::intercept())
     }
 
     fn validate(&self) -> Result<(), ValidationError> {
@@ -997,11 +986,8 @@ impl Formula {
         let mut fixed_effects = self.expressions[&Role::FixedEffect].clone();
         for block in blocks {
             let instruments = block.expressions[&Role::Independent].clone();
-            exogenous = exogenous.add(instruments.without_intercept());
+            exogenous = exogenous.add(instruments.subtract(Term::intercept()));
             fixed_effects = fixed_effects.add(block.expressions[&Role::FixedEffect].clone());
-        }
-        if fixed_effects.has_fixed_effect_intercept() {
-            exogenous = exogenous.without_intercept();
         }
 
         let endogenous = blocks.iter().flat_map(|block| block.terms(Role::Dependent));
@@ -1121,12 +1107,17 @@ impl std::fmt::Display for Formula {
         if !dependent.is_empty() {
             write!(f, "{} {FORMULA_SEPARATOR} ", dependent.render())?;
         }
-        write!(f, "{}", independent.render())?;
 
-        if independent.is_empty() {
+        // Don't render the implicit intercept unless the formula would otherwise be empty
+        let intercept = Expression::from(Term::intercept());
+        if *independent == intercept {
+            write!(f, "1")?;
+        } else if independent.is_empty() {
             write!(f, "-1")?;
-        } else if !independent.has_intercept() {
-            write!(f, " - 1")?;
+        } else if independent.has_intercept() {
+            write!(f, "{}", independent.clone().subtract(intercept).render())?;
+        } else {
+            write!(f, "{} - 1", independent.render())?;
         }
 
         if !fixed_effects.is_empty() {
@@ -2070,6 +2061,9 @@ mod tests {
             "y ~ C(x, omit=\"it's\", bin={\"b's\": [\"a\", 'say \"a\"'], 'c': 'c'})",
             "y ~ poly(x) + poly(x, 2) + poly(x, 2, raw=true)",
             "y ~ sw(x, z) | firm:year + `firm name`[[x]]",
+            "y ~ sw0(x) | sw(f, f[z], f[[z]], f[z] + g[[z]])",
+            "y ~ sw0(x) - 1 | sw(f, f[z], f[[z]], f[z] + g[[z]])",
+            "y ~ sw0([a ~ z - 1], [a ~ 0 | f]) - 1 | sw(g, g[[z]])",
             "y ~ x - 1 + [a ~ z - 1]",
             "y ~ [a ~ 0] - 1",
             "0 ~ x + [0 ~ z]",
