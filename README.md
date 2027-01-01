@@ -26,7 +26,7 @@ data = polars.DataFrame(
 )
 
 # Parse formula string and fit it on the input data
-model, = formulars.parse("y ~ x + C(category, omit='a')").fit(data)
+model = formulars.Formula("y ~ x + C(category, omit='a')").fit(data)
 
 # The "design matrix" represented by the formula string
 model.design()

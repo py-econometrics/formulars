@@ -7,9 +7,11 @@ use crate::formula::{Expression, FactorKind, Term, VariableDefinition, VaryingSl
 use crate::formula::{Factor, Formula, Formulas, push_unique};
 use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
+use crate::transform::user::{UserTransform, UserTransforms};
 use crate::transform::{
-    CategoricalDefinition, ExpressionTransform, ParameterValue, PolynomialDefinition,
-    StandardizeDefinition, Transform,
+    CategoricalDefinition, ExpressionTransform, GroupedTransform, IntegerEncodingDefinition,
+    InteractionDefinition, ParameterValue, PolynomialDefinition, StandardizeDefinition, Transform,
+    UserDefinition,
 };
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use std::collections::{BTreeMap, BTreeSet};
@@ -23,11 +25,16 @@ use winnow::combinator::{
 use winnow::error::{
     ContextError, ErrMode, FromExternalError, ParseError, StrContext, StrContextValue,
 };
+use winnow::stream::Stateful;
 use winnow::token::{one_of, take_while};
 use winnow::{ModalResult, Parser};
 
 pub(crate) const FORMULA_SEPARATOR: char = '~';
 pub(crate) const PIPE_SEPARATOR: char = '|';
+/// Marks column-level arithmetic, e.g. `I(x + z)`
+const ARITHMETIC_NAME: &str = "I";
+/// Fixest's syntax for categorical variables and their interactions
+const FIXEST_INTERACTION: &str = "i";
 const SUM_PRECEDENCE: i64 = 10;
 const PRODUCT_PRECEDENCE: i64 = 20;
 const ANNOTATION_PRECEDENCE: i64 = 25;
@@ -35,6 +42,9 @@ const INTERACTION_PRECEDENCE: i64 = 30;
 const POWER_PRECEDENCE: i64 = 35;
 // `-x^2` is `-(x^2)` and `-a:b` is `-(a:b)`, but `-x*z` is `(-x)*z`
 const PREFIX_PRECEDENCE: i64 = 30;
+
+/// Formula string and any user-defined transforms
+pub(crate) type Input<'i> = Stateful<&'i str, UserTransforms>;
 
 #[derive(Debug)]
 enum TransformCallArgument {
@@ -45,6 +55,7 @@ enum TransformCallArgument {
 #[derive(Debug)]
 enum TransformCallError {
     UnknownTransform(String),
+    NotCallable(String),
     DuplicateKeyword {
         name: String,
     },
@@ -55,7 +66,7 @@ enum TransformCallError {
         position: usize,
     },
     UnexpectedKeywords {
-        transform: &'static str,
+        transform: String,
         keywords: Vec<String>,
     },
     InvalidParameter {
@@ -80,6 +91,7 @@ impl std::fmt::Display for TransformCallError {
                 )
             }
             Self::UnknownTransform(name) => write!(f, "unknown transform `{name}`"),
+            Self::NotCallable(name) => write!(f, "`{name}` can't be called here"),
             Self::UnexpectedKeywords {
                 transform,
                 keywords,
@@ -107,15 +119,19 @@ impl TransformCallError {
     }
 }
 
-pub(crate) fn is_identifier_character(c: char) -> bool {
+fn is_identifier_character(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
+}
+
+pub(crate) fn is_identifier(name: &str) -> bool {
+    !name.is_empty() && name.chars().all(is_identifier_character)
 }
 
 fn is_argument_boundary(c: char) -> bool {
     c.is_whitespace() || matches!(c, ',' | ')' | ']' | '}')
 }
 
-pub(crate) fn parse_scalar(cursor: &mut &str) -> ModalResult<Scalar> {
+pub(crate) fn parse_scalar(cursor: &mut Input<'_>) -> ModalResult<Scalar> {
     terminated(
         alt((
             parse_literal_string,
@@ -131,7 +147,7 @@ pub(crate) fn parse_scalar(cursor: &mut &str) -> ModalResult<Scalar> {
     .parse_next(cursor)
 }
 
-fn parse_parameter_value(cursor: &mut &str) -> ModalResult<ParameterValue> {
+fn parse_parameter_value(cursor: &mut Input<'_>) -> ModalResult<ParameterValue> {
     alt((
         parse_parameter_map.map(ParameterValue::Map),
         parse_parameter_list.map(ParameterValue::List),
@@ -140,7 +156,7 @@ fn parse_parameter_value(cursor: &mut &str) -> ModalResult<ParameterValue> {
     .parse_next(cursor)
 }
 
-fn parse_parameter_list(cursor: &mut &str) -> ModalResult<Vec<Scalar>> {
+fn parse_parameter_list(cursor: &mut Input<'_>) -> ModalResult<Vec<Scalar>> {
     preceded(
         ('[', multispace0),
         cut_err(terminated(
@@ -151,7 +167,7 @@ fn parse_parameter_list(cursor: &mut &str) -> ModalResult<Vec<Scalar>> {
     .parse_next(cursor)
 }
 
-fn parse_parameter_map(cursor: &mut &str) -> ModalResult<Vec<(PlSmallStr, ParameterValue)>> {
+fn parse_parameter_map(cursor: &mut Input<'_>) -> ModalResult<Vec<(PlSmallStr, ParameterValue)>> {
     let entry = (
         parse_string.context(StrContext::Expected(StrContextValue::Description(
             "a quoted name",
@@ -195,7 +211,7 @@ fn parse_parameter_map(cursor: &mut &str) -> ModalResult<Vec<(PlSmallStr, Parame
 }
 
 /// A string in single or double quotes
-fn parse_string<'i>(cursor: &mut &'i str) -> ModalResult<&'i str> {
+fn parse_string<'i>(cursor: &mut Input<'i>) -> ModalResult<&'i str> {
     let (quote, expected) = alt((
         '\''.value(('\'', "a closing single quote")),
         '"'.value(('"', "a closing double quote")),
@@ -208,13 +224,13 @@ fn parse_string<'i>(cursor: &mut &'i str) -> ModalResult<&'i str> {
     .parse_next(cursor)
 }
 
-fn parse_literal_string(cursor: &mut &str) -> ModalResult<Scalar> {
+fn parse_literal_string(cursor: &mut Input<'_>) -> ModalResult<Scalar> {
     parse_string
         .map(|text: &str| Scalar::from(PlSmallStr::from(text)))
         .parse_next(cursor)
 }
 
-fn parse_quoted(cursor: &mut &str) -> ModalResult<String> {
+fn parse_quoted(cursor: &mut Input<'_>) -> ModalResult<String> {
     preceded(
         '`',
         cut_err(terminated(
@@ -234,7 +250,7 @@ fn has_float_marker(token: &str) -> bool {
     token.contains('.') || token.contains('e') || token.contains('E')
 }
 
-fn parse_literal_number(cursor: &mut &str) -> ModalResult<Scalar> {
+fn parse_literal_number(cursor: &mut Input<'_>) -> ModalResult<Scalar> {
     terminated(
         float::<_, f64, ErrMode<ContextError>>.with_taken(),
         not(one_of(is_identifier_character)),
@@ -249,11 +265,11 @@ fn parse_literal_number(cursor: &mut &str) -> ModalResult<Scalar> {
     .parse_next(cursor)
 }
 
-fn parse_argument_boundary(cursor: &mut &str) -> ModalResult<()> {
+fn parse_argument_boundary(cursor: &mut Input<'_>) -> ModalResult<()> {
     peek(alt((one_of(is_argument_boundary).void(), eof.void()))).parse_next(cursor)
 }
 
-fn parse_loadings(cursor: &mut &str) -> ModalResult<(Arc<Factor>, Vec<Arc<Factor>>)> {
+fn parse_loadings(cursor: &mut Input<'_>) -> ModalResult<(Arc<Factor>, Vec<Arc<Factor>>)> {
     multispace0.parse_next(cursor)?;
 
     let first = cut_err(parse_arithmetic.context(StrContext::Label("loading")))
@@ -274,17 +290,17 @@ fn parse_loadings(cursor: &mut &str) -> ModalResult<(Arc<Factor>, Vec<Arc<Factor
     Ok((first, rest))
 }
 
-fn parse_factor(cursor: &mut &str) -> ModalResult<Factor> {
+fn parse_factor(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     alt((parse_marked_arithmetic, parse_transform_call, parse_column)).parse_next(cursor)
 }
 
 /// Parses arithmetic expressions, e.g. `I(x + z)` or `{x*z}`
-fn parse_marked_arithmetic(cursor: &mut &str) -> ModalResult<Factor> {
-    let close = alt(("I(".value(')'), '{'.value('}'))).parse_next(cursor)?;
+fn parse_marked_arithmetic(cursor: &mut Input<'_>) -> ModalResult<Factor> {
+    let close = alt(((ARITHMETIC_NAME, '(').value(')'), '{'.value('}'))).parse_next(cursor)?;
     cut_err(terminated(parse_arithmetic, close)).parse_next(cursor)
 }
 
-fn parse_column(cursor: &mut &str) -> ModalResult<Factor> {
+fn parse_column(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     alt((
         parse_quoted,
         take_while(1.., is_identifier_character).map(str::to_owned),
@@ -294,25 +310,28 @@ fn parse_column(cursor: &mut &str) -> ModalResult<Factor> {
 }
 
 /// Parses fixest's `i` syntax: https://lrberge.github.io/fixest/reference/i.html
-fn parse_i_call(cursor: &mut &str) -> ModalResult<Term> {
+fn parse_i_call(cursor: &mut Input<'_>) -> ModalResult<Term> {
     preceded(
-        ('i', '('),
+        (FIXEST_INTERACTION, '('),
         cut_err(parse_transform_arguments.try_map(lower_i_call)),
     )
     .parse_next(cursor)
 }
 
-fn parse_transform_call(cursor: &mut &str) -> ModalResult<Factor> {
+fn parse_transform_call(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let name = terminated(take_while(1.., is_identifier_character), '(').parse_next(cursor)?;
-
+    let transform = cursor.state.transforms().get(name).cloned();
     cut_err(parse_transform_arguments.try_map(|arguments| {
         let (positional, keywords) = split_arguments(arguments)?;
-        build_call(name, positional, keywords)
+        match &transform {
+            Some(transform) => Ok(build_user_call(name, transform, positional, keywords)),
+            None => build_call(name, positional, keywords),
+        }
     }))
     .parse_next(cursor)
 }
 
-fn parse_transform_arguments(cursor: &mut &str) -> ModalResult<Vec<TransformCallArgument>> {
+fn parse_transform_arguments(cursor: &mut Input<'_>) -> ModalResult<Vec<TransformCallArgument>> {
     multispace0.parse_next(cursor)?;
 
     if cursor.starts_with(')') {
@@ -337,7 +356,7 @@ fn parse_transform_arguments(cursor: &mut &str) -> ModalResult<Vec<TransformCall
     Ok(arguments)
 }
 
-fn parse_transform_argument(cursor: &mut &str) -> ModalResult<TransformCallArgument> {
+fn parse_transform_argument(cursor: &mut Input<'_>) -> ModalResult<TransformCallArgument> {
     alt((
         parse_transform_argument_keyword,
         parse_arithmetic.map(|factor| TransformCallArgument::Positional(Arc::new(factor))),
@@ -349,7 +368,7 @@ fn parse_transform_argument(cursor: &mut &str) -> ModalResult<TransformCallArgum
 }
 
 /// Parses a positional argument, in which `x + z` stands for `add(x, z)`
-fn parse_arithmetic(cursor: &mut &str) -> ModalResult<Factor> {
+fn parse_arithmetic(cursor: &mut Input<'_>) -> ModalResult<Factor> {
     let operand = alt((
         // The sign is an operator, so that `-2^x` is `-(2^x)`
         preceded(not('-'), parse_literal_number).map(literal),
@@ -404,7 +423,7 @@ fn arithmetic(transform: ExpressionTransform, left: Factor, right: Factor) -> Fa
     Factor::from_call(Transform::Expression(transform), arguments)
 }
 
-fn parse_transform_argument_keyword(cursor: &mut &str) -> ModalResult<TransformCallArgument> {
+fn parse_transform_argument_keyword(cursor: &mut Input<'_>) -> ModalResult<TransformCallArgument> {
     let name = terminated(
         take_while(1.., is_identifier_character),
         (multispace0, '=', multispace0),
@@ -435,7 +454,7 @@ impl std::fmt::Display for ConstructionError {
 
 impl std::error::Error for ConstructionError {}
 
-fn construction_result<T>(cursor: &mut &str, value: Option<T>) -> ModalResult<T> {
+fn construction_result<T>(cursor: &mut Input<'_>, value: Option<T>) -> ModalResult<T> {
     value.ok_or_else(|| {
         ErrMode::Cut(ContextError::from_external_error(
             &*cursor,
@@ -444,7 +463,7 @@ fn construction_result<T>(cursor: &mut &str, value: Option<T>) -> ModalResult<T>
     })
 }
 
-fn parse_node<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::ExpressionAst<L>> {
+fn parse_node<L: ParseLayer>(cursor: &mut Input<'_>) -> ModalResult<ast::ExpressionAst<L>> {
     expression(parse_operand::<L>)
         .prefix(
             preceded(multispace0, '-')
@@ -502,7 +521,7 @@ fn parse_node<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::ExpressionAs
 }
 
 fn parse_stepwise_arguments<L: ParseLayer>(
-    cursor: &mut &str,
+    cursor: &mut Input<'_>,
 ) -> ModalResult<(ast::ExpressionAst<L>, Vec<ast::ExpressionAst<L>>)> {
     multispace0.parse_next(cursor)?;
 
@@ -524,15 +543,9 @@ fn parse_stepwise_arguments<L: ParseLayer>(
     Ok((first, rest))
 }
 
-fn parse_stepwise<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::ExpressionAst<L>> {
+fn parse_stepwise<L: ParseLayer>(cursor: &mut Input<'_>) -> ModalResult<ast::ExpressionAst<L>> {
     let operator = terminated(
-        alt((
-            "sw0".value(StepwiseOperator::Sw0),
-            "sw".value(StepwiseOperator::Sw),
-            "csw0".value(StepwiseOperator::Csw0),
-            "csw".value(StepwiseOperator::Csw),
-            "mvsw".value(StepwiseOperator::Mvsw),
-        )),
+        take_while(1.., is_identifier_character).verify_map(StepwiseOperator::from_name),
         '(',
     )
     .parse_next(cursor)?;
@@ -546,7 +559,7 @@ fn parse_stepwise<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::Expressi
 }
 
 fn parse_node_parenthesized<L: ParseLayer>(
-    cursor: &mut &str,
+    cursor: &mut Input<'_>,
 ) -> ModalResult<ast::ExpressionAst<L>> {
     '('.parse_next(cursor)?;
 
@@ -562,7 +575,7 @@ fn parse_node_parenthesized<L: ParseLayer>(
     Ok(node.parenthesized())
 }
 
-fn parse_operand<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::ExpressionAst<L>> {
+fn parse_operand<L: ParseLayer>(cursor: &mut Input<'_>) -> ModalResult<ast::ExpressionAst<L>> {
     delimited(
         multispace0,
         alt((
@@ -577,17 +590,17 @@ fn parse_operand<L: ParseLayer>(cursor: &mut &str) -> ModalResult<ast::Expressio
 
 /// Generic description of how the `winnow` parser converts strings to the typed AST
 trait ParseAtom: Sized {
-    fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)>;
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<(Self, bool)>;
 }
 
 impl ParseAtom for ast::Forbidden {
-    fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<(Self, bool)> {
         fail.parse_next(cursor)
     }
 }
 
 impl ParseAtom for Term {
-    fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<(Self, bool)> {
         alt((
             take_while(1.., is_identifier_character)
                 .verify(|name: &str| matches!(name, "0" | "1"))
@@ -600,14 +613,14 @@ impl ParseAtom for Term {
 }
 
 impl ParseAtom for VariableDefinition {
-    fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<(Self, bool)> {
         let (term, negate) = Term::parse(cursor)?;
         construction_result(cursor, Self::try_from(term).ok()).map(|value| (value, negate))
     }
 }
 
 impl ParseAtom for Box<ast::FormulaAst> {
-    fn parse(cursor: &mut &str) -> ModalResult<(Self, bool)> {
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<(Self, bool)> {
         preceded(
             '[',
             cut_err(terminated(
@@ -624,14 +637,14 @@ impl ParseAtom for Box<ast::FormulaAst> {
 
 trait ParseAnnotation: Sized {
     fn starts(input: &str) -> bool;
-    fn parse(cursor: &mut &str) -> ModalResult<Self>;
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<Self>;
 }
 
 impl ParseAnnotation for ast::Forbidden {
     fn starts(_: &str) -> bool {
         false
     }
-    fn parse(cursor: &mut &str) -> ModalResult<Self> {
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<Self> {
         fail.parse_next(cursor)
     }
 }
@@ -640,7 +653,7 @@ impl ParseAnnotation for VaryingSlopes {
     fn starts(input: &str) -> bool {
         input.starts_with('[')
     }
-    fn parse(cursor: &mut &str) -> ModalResult<Self> {
+    fn parse(cursor: &mut Input<'_>) -> ModalResult<Self> {
         let intercept = alt(("[[".value(false), '['.value(true))).parse_next(cursor)?;
         let close = if intercept { "]" } else { "]]" };
         let (first, rest) =
@@ -664,25 +677,25 @@ impl<L> ParseLayer for L where
 }
 
 trait ParseExpression: Compose {
-    fn atom(cursor: &mut &str) -> ModalResult<Self>;
+    fn atom(cursor: &mut Input<'_>) -> ModalResult<Self>;
     fn annotation_starts(input: &str) -> bool;
-    fn annotation(self, cursor: &mut &str) -> ModalResult<Self>;
+    fn annotation(self, cursor: &mut Input<'_>) -> ModalResult<Self>;
 }
 
 impl ParseExpression for ast::Forbidden {
-    fn atom(cursor: &mut &str) -> ModalResult<Self> {
+    fn atom(cursor: &mut Input<'_>) -> ModalResult<Self> {
         fail.parse_next(cursor)
     }
     fn annotation_starts(_: &str) -> bool {
         false
     }
-    fn annotation(self, _: &mut &str) -> ModalResult<Self> {
+    fn annotation(self, _: &mut Input<'_>) -> ModalResult<Self> {
         match self {}
     }
 }
 
 impl<L: ParseLayer> ParseExpression for ast::ExpressionAst<L> {
-    fn atom(cursor: &mut &str) -> ModalResult<Self> {
+    fn atom(cursor: &mut Input<'_>) -> ModalResult<Self> {
         match opt(L::Atom::parse).parse_next(cursor)? {
             Some((atom, false)) => Ok(Self::Atom(atom)),
             Some((atom, true)) => construction_result(cursor, Self::Atom(atom).negate().ok()),
@@ -694,7 +707,7 @@ impl<L: ParseLayer> ParseExpression for ast::ExpressionAst<L> {
         L::Annotation::starts(input) || L::Inner::annotation_starts(input)
     }
 
-    fn annotation(self, cursor: &mut &str) -> ModalResult<Self> {
+    fn annotation(self, cursor: &mut Input<'_>) -> ModalResult<Self> {
         if L::Annotation::starts(cursor) {
             let annotation = L::Annotation::parse(cursor)?;
             return construction_result(cursor, self.annotate(annotation));
@@ -707,8 +720,8 @@ impl<L: ParseLayer> ParseExpression for ast::ExpressionAst<L> {
 }
 
 fn postfix<'i, L: ParseLayer>(
-    cursor: &mut &'i str,
-) -> ModalResult<Postfix<&'i str, ast::ExpressionAst<L>, ErrMode<ContextError>>> {
+    cursor: &mut Input<'i>,
+) -> ModalResult<Postfix<Input<'i>, ast::ExpressionAst<L>, ErrMode<ContextError>>> {
     if ast::ExpressionAst::<L>::annotation_starts(cursor) {
         Ok(Postfix(ANNOTATION_PRECEDENCE, |cursor, node| {
             node.annotation(cursor)
@@ -728,7 +741,7 @@ fn postfix<'i, L: ParseLayer>(
 }
 
 /// A positive integer exponent of `^` or `**`.
-fn parse_exponent(cursor: &mut &str) -> ModalResult<u32> {
+fn parse_exponent(cursor: &mut Input<'_>) -> ModalResult<u32> {
     take_while(1.., |c: char| c.is_ascii_digit())
         .try_map(str::parse::<u32>)
         .verify(|exponent| *exponent >= 1)
@@ -738,7 +751,7 @@ fn parse_exponent(cursor: &mut &str) -> ModalResult<u32> {
         .parse_next(cursor)
 }
 
-fn parse_formula_ast(cursor: &mut &str) -> ModalResult<ast::FormulaAst> {
+fn parse_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaAst> {
     let first = preceded(multispace0, parse_node::<ast::MultistageFormula>).parse_next(cursor)?;
 
     // Without `~`, the first expression is the right-hand side and there is no response
@@ -771,7 +784,7 @@ fn parse_formula_ast(cursor: &mut &str) -> ModalResult<ast::FormulaAst> {
     })
 }
 
-fn parse_nested_formula_ast(cursor: &mut &str) -> ModalResult<ast::FormulaAst> {
+fn parse_nested_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaAst> {
     let formula = parse_formula_ast(cursor)?;
     if formula.left.is_none() {
         return fail
@@ -783,12 +796,12 @@ fn parse_nested_formula_ast(cursor: &mut &str) -> ModalResult<ast::FormulaAst> {
     Ok(formula)
 }
 
-pub type SyntaxError<'i> = ParseError<&'i str, ContextError>;
+pub type SyntaxError<'i> = ParseError<Input<'i>, ContextError>;
 pub(crate) type ParseResult<'i, T> = Result<T, SyntaxError<'i>>;
 
 /// The line and the character in it where parsing failed, both counted from 1
 pub fn error_position(error: &SyntaxError) -> (usize, usize) {
-    let parsed = &error.input()[..error.offset()];
+    let parsed = &error.input().input[..error.offset()];
     let line_start = parsed.rfind('\n').map_or(0, |newline| newline + 1);
     (
         parsed.matches('\n').count() + 1,
@@ -797,10 +810,13 @@ pub fn error_position(error: &SyntaxError) -> (usize, usize) {
 }
 
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
-    parse_many(std::iter::once(source))
+    parse_many([source], &UserTransforms::default())
 }
 
-pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'a, Formulas> {
+pub fn parse_many<'a>(
+    input: impl IntoIterator<Item = &'a str>,
+    transforms: &UserTransforms,
+) -> ParseResult<'a, Formulas> {
     let mut formulas: Vec<Formula> = Vec::new();
 
     for source in input {
@@ -811,7 +827,10 @@ pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'
             ))),
         )
         .map(|node| node.expand())
-        .parse(source)?;
+        .parse(Input {
+            input: source,
+            state: transforms.clone(),
+        })?;
 
         for formula in expanded {
             push_unique(&mut formulas, formula);
@@ -821,8 +840,12 @@ pub fn parse_many<'a>(input: impl IntoIterator<Item = &'a str>) -> ParseResult<'
     Ok(Formulas::new(formulas))
 }
 
-pub(crate) fn parse_term(source: &str, role: Role) -> ParseResult<'_, Expression> {
-    let parser = |cursor: &mut &str| -> ModalResult<Expression> {
+pub(crate) fn parse_term<'a>(
+    source: &'a str,
+    role: Role,
+    transforms: &UserTransforms,
+) -> ParseResult<'a, Expression> {
+    let parser = |cursor: &mut Input<'a>| -> ModalResult<Expression> {
         let mut alternatives = match role {
             Role::Dependent | Role::Independent => {
                 parse_node::<ast::SingleSimpleFormula>(cursor)?.expand()
@@ -836,7 +859,10 @@ pub(crate) fn parse_term(source: &str, role: Role) -> ParseResult<'_, Expression
         Ok(alternatives.remove(0))
     };
 
-    delimited(multispace0, parser, (multispace0, eof)).parse(source)
+    delimited(multispace0, parser, (multispace0, eof)).parse(Input {
+        input: source,
+        state: transforms.clone(),
+    })
 }
 
 /// Builds a call of the transform `name`
@@ -889,18 +915,42 @@ fn build_call(
 
             Transform::Poly(Fit::Unfitted(definition))
         }
-        // `i` is lowered where a term is parsed, so here it is nested in a transform
-        "i" => {
-            return Err(TransformCallError::invalid_parameter(
-                "i",
-                "`i` can only be used as a term",
-            ));
+        GroupedTransform::NAME | IntegerEncodingDefinition::NAME | InteractionDefinition::NAME => {
+            return Err(TransformCallError::NotCallable(name.to_owned()));
+        }
+        // Not transforms, so they are parsed elsewhere, unless they are nested in a transform
+        ARITHMETIC_NAME | FIXEST_INTERACTION => {
+            return Err(TransformCallError::NotCallable(name.to_owned()));
+        }
+        _ if StepwiseOperator::from_name(name).is_some() => {
+            return Err(TransformCallError::NotCallable(name.to_owned()));
         }
         _ => return Err(TransformCallError::UnknownTransform(name.to_owned())),
     };
-    keywords.reject_unexpected(transform.name())?;
+    keywords.reject_unexpected(name)?;
 
     Ok(Factor::from_call(transform, arguments))
+}
+
+fn build_user_call(
+    name: &str,
+    transform: &UserTransform,
+    arguments: Vec<Arc<Factor>>,
+    keywords: Keywords,
+) -> Factor {
+    let literals = arguments.iter().map(|argument| argument.literal().cloned());
+    let definition = UserDefinition {
+        name: name.to_owned(),
+        transform: transform.clone(),
+        literals: literals.collect(),
+        keywords: keywords.mapping,
+    };
+    Factor::from_call(Transform::User(Fit::Unfitted(definition)), arguments)
+}
+
+pub(crate) fn is_built_in(name: &str) -> bool {
+    let call = build_call(name, Vec::new(), Keywords::default());
+    !matches!(call, Err(TransformCallError::UnknownTransform(_)))
 }
 
 fn split_arguments(
@@ -942,7 +992,8 @@ fn lower_i_call(arguments: Vec<TransformCallArgument>) -> Result<Term, Transform
             None => first.insert(name, value),
         };
     }
-    let invalid = |message: String| TransformCallError::invalid_parameter("i", message);
+    let invalid =
+        |message: String| TransformCallError::invalid_parameter(FIXEST_INTERACTION, message);
 
     match positional.as_slice() {
         [factor] => {
@@ -1021,12 +1072,12 @@ impl Keywords {
         self.mapping.remove(name)
     }
 
-    fn reject_unexpected(&self, transform: &'static str) -> Result<(), TransformCallError> {
+    fn reject_unexpected(&self, transform: &str) -> Result<(), TransformCallError> {
         if self.mapping.is_empty() {
             Ok(())
         } else {
             Err(TransformCallError::UnexpectedKeywords {
-                transform,
+                transform: transform.to_owned(),
                 keywords: self.mapping.keys().cloned().collect(),
             })
         }
@@ -1036,6 +1087,7 @@ impl Keywords {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transform::user::tests::{Closure, with_double};
 
     /// The formulas that `source` stands for, as text
     fn expand(source: &str) -> Vec<String> {
@@ -1211,8 +1263,9 @@ mod tests {
 
     #[test]
     fn errors_name_the_formula_that_failed() {
-        let error = parse_many(["y ~ x", "y ~ x +", "y ~ z"]).unwrap_err();
-        assert_eq!(*error.input(), "y ~ x +");
+        let error =
+            parse_many(["y ~ x", "y ~ x +", "y ~ z"], &UserTransforms::default()).unwrap_err();
+        assert_eq!(error.input().input, "y ~ x +");
     }
 
     #[test]
@@ -1347,7 +1400,7 @@ mod tests {
             "pow(z, x)",
             "center(x)",
             "scale(x)",
-            "poly(x, degree=2, raw=true)",
+            "poly(x, degree=2, raw=True)",
             "C(log(x))",
             // Merging the calls would hide that one argument is missing
             "add(add(x), z)",
@@ -1382,9 +1435,9 @@ mod tests {
     #[test]
     fn poly_accepts_its_degree_by_position() {
         for (source, expected) in [
-            ("poly(x)", "poly(x, degree=1, raw=false)"),
-            ("poly(x, 2)", "poly(x, degree=2, raw=false)"),
-            ("poly(x, 2, raw=true)", "poly(x, degree=2, raw=true)"),
+            ("poly(x)", "poly(x, degree=1, raw=False)"),
+            ("poly(x, 2)", "poly(x, degree=2, raw=False)"),
+            ("poly(x, 2, raw=true)", "poly(x, degree=2, raw=True)"),
         ] {
             let source = format!("y ~ {source}");
             assert_eq!(expand(&source), [format!("y ~ 1 + {expected}")]);
@@ -1598,7 +1651,12 @@ mod tests {
         ] {
             assert_eq!(expand(source).len(), 1, "{source}");
         }
-        assert_eq!(parse_many(["y ~ sw(x, z)", "y ~ x"]).unwrap().len(), 2);
+        assert_eq!(
+            parse_many(["y ~ sw(x, z)", "y ~ x"], &UserTransforms::default())
+                .unwrap()
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -1753,7 +1811,8 @@ mod tests {
                 &["y ~ 1", "y ~ [a ~ z]", "y ~ [a ~ z] + [b ~ w]"],
             ),
         ] {
-            let expected = parse_many(expected.iter().copied()).unwrap();
+            let expected =
+                parse_many(expected.iter().copied(), &UserTransforms::default()).unwrap();
             assert_eq!(parse(source).unwrap(), expected, "{source}");
         }
     }
@@ -1771,6 +1830,67 @@ mod tests {
             "(x + [a ~ z])^2",
         ] {
             assert!(parse(&format!("y ~ {source}")).is_err(), "{source}");
+        }
+    }
+
+    fn transforms(name: &str) -> Result<UserTransforms, String> {
+        let transform = UserTransform::Stateless(Arc::new(Closure(with_double)));
+        UserTransforms::new([(name.to_owned(), transform)])
+    }
+
+    #[test]
+    fn only_known_transforms_can_be_called() {
+        let transforms = transforms("f").unwrap();
+        assert!(parse_many(["y ~ f(x)"], &transforms).is_ok());
+        let error = parse_many(["y ~ g(x)"], &transforms).unwrap_err();
+        assert!(error.to_string().contains("unknown transform `g`"));
+    }
+
+    #[test]
+    fn transforms_are_only_equal_to_themselves() {
+        let [first, second] = [transforms("f"), transforms("f")]
+            .map(|transforms| parse_many(["y ~ f(x)"], &transforms.unwrap()).unwrap());
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn transforms_cannot_shadow_built_in_names() {
+        for name in [
+            "log", "exp", "sqrt", "add", "sub", "mul", "div", "pow", "center", "scale", "C",
+            "poly", "i", "I", "sw", "sw0", "csw", "csw0", "mvsw", "F", "G",
+        ] {
+            let expected = format!("`{name}` is built in");
+            assert_eq!(transforms(name).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn transforms_need_a_valid_name() {
+        for name in ["", "a b", "f(x) + g"] {
+            let expected = format!("`{name}` is not a valid name");
+            assert_eq!(transforms(name).unwrap_err(), expected);
+        }
+    }
+
+    #[test]
+    fn displayed_calls_of_transforms_are_parsed_as_the_same_call() {
+        let transforms = transforms("f").unwrap();
+        for call in [
+            "f(x)",
+            "f(2, x, -1.5)",
+            "f(f(x), z)",
+            "f(x, k=1e-7)",
+            "f(x, k=True)",
+            "f(x, k='a b')",
+            "f(x, k=\"it's\")",
+            "f(x, a=[1, 2], b=['a', 'b'])",
+            "f(x, k={\"it's\": ['a', 'b'], 'c': 1})",
+        ] {
+            let formulas = parse_many([format!("y ~ 1 + {call}").as_str()], &transforms).unwrap();
+            let displayed = formulas.iter().next().unwrap().to_string();
+            assert_eq!(displayed, format!("y ~ 1 + {call}"));
+            let parsed = parse_many([displayed.as_str()], &transforms).unwrap();
+            assert_eq!(parsed, formulas);
         }
     }
 }
