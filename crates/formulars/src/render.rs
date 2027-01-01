@@ -26,6 +26,17 @@ pub(crate) fn render_label(label: &Scalar) -> String {
     in_backticks(&render_scalar(label))
 }
 
+/// Renders a level of a categorical variable as `variable::level`, like `fixest`
+pub(crate) fn render_level(variable: &str, level: &Scalar) -> String {
+    let level = render_scalar(level);
+    // `:` separates the parts of a column
+    if level.contains([':', '`']) {
+        format!("{variable}::{}", in_backticks(&level))
+    } else {
+        format!("{variable}::{level}")
+    }
+}
+
 fn in_backticks(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
