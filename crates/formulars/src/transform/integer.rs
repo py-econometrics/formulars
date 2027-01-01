@@ -36,7 +36,7 @@ impl TransformDefinition for IntegerEncodingDefinition {
     }
 
     /// The names of the distinct arguments, joined by `:`
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
         // Repeated arguments are encoded once, as the inputs are deduplicated
         let mut distinct = Vec::with_capacity(arguments.len());
         for &argument in arguments {

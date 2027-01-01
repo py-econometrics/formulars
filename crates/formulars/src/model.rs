@@ -744,7 +744,7 @@ mod tests {
                 // A term without columns, and no terms at all
                 ("C(k)", Role::Independent, &[]),
                 ("x - x", Role::Independent, &[]),
-                ("k:h", Role::FixedEffect, &["G(h:k, intercept=true)[group]"]),
+                ("k:h", Role::FixedEffect, &["G(h:k, intercept=True)[group]"]),
             ] {
                 let selected = model.select_terms(query, role).unwrap();
                 assert_eq!(names(&selected), expected, "{query}");
@@ -830,7 +830,7 @@ mod tests {
         fn selections_keep_the_given_roles_in_formula_order() {
             let models = fit_many(&["y ~ x - 1 | g", "x ~ y - 1 | g"], &data());
             let roles = [Role::FixedEffect, Role::Dependent];
-            let group = "G(g, intercept=true)[group]";
+            let group = "G(g, intercept=True)[group]";
             let selected = models.select(&roles).unwrap();
             for (model, expected) in selected.iter().zip([["y", group], ["x", group]]) {
                 assert_eq!(names(model), expected);
@@ -989,7 +989,7 @@ mod tests {
             let expected = df!(
                 "y" => [Some(1.0), None],
                 "x" => [Some(3.0), None],
-                "G(g, intercept=true)[group]" => [Some(0_u32), None],
+                "G(g, intercept=True)[group]" => [Some(0_u32), None],
             )
             .unwrap();
             for model in [&model, &model.transform(&data).unwrap()] {

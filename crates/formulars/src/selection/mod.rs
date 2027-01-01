@@ -337,8 +337,8 @@ mod tests {
                 "1",
                 "x",
                 "t",
-                "poly(x, degree=2, raw=false)[1]",
-                "poly(x, degree=2, raw=false)[2]"
+                "poly(x, degree=2, raw=False)[1]",
+                "poly(x, degree=2, raw=False)[2]"
             ]
         );
     }
