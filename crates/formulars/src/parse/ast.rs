@@ -81,6 +81,19 @@ pub(super) enum StepwiseOperator {
     Mvsw,
 }
 
+impl StepwiseOperator {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "sw" => Some(Self::Sw),
+            "sw0" => Some(Self::Sw0),
+            "csw" => Some(Self::Csw),
+            "csw0" => Some(Self::Csw0),
+            "mvsw" => Some(Self::Mvsw),
+            _ => None,
+        }
+    }
+}
+
 /// A layer of a formula expression.
 ///
 /// A layer is defined by its atomic operand and operators. It may also embed an inner layer,

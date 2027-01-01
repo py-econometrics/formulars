@@ -6,6 +6,7 @@ use crate::formula::{
 use crate::parse::{ParseResult, parse_terms};
 use crate::selection::ColumnSelection;
 use crate::transform::TransformError;
+use crate::transform::user::UserTransforms;
 use crate::{BuiltFixedEffect, Formula, FormulaColumn};
 use polars::error::{PolarsError, PolarsResult};
 use polars::prelude::{BooleanChunked, Column, DataFrame, PlSmallStr, Scalar};
@@ -91,7 +92,8 @@ impl FittedFormula {
     pub fn select_terms(&self, source: &str, role: Role) -> Result<Self, SelectionError> {
         let expression = self.expression(role)?;
 
-        let query = parse_terms(source, role)
+        let transforms = UserTransforms::from_formulas([&self.formula]);
+        let query = parse_terms(source, role, &transforms)
             .map_err(|error| SelectionError::InvalidQuery(error.to_string()))?;
 
         let selected = expression.select_terms(&query)?;
@@ -135,7 +137,8 @@ impl FittedFormulas {
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&FittedFormula>> {
-        let formula = parse_one(source)?;
+        let transforms = UserTransforms::from_formulas(self.iter().map(FittedFormula::formula));
+        let formula = parse_one(source, &transforms)?;
         Ok(self.iter().find(|fitted| fitted.formula == formula))
     }
 
@@ -183,7 +186,12 @@ impl FittedFormulas {
         Ok(output)
     }
 
-    pub fn restore(mut input: &[u8]) -> Result<Self, ModelError> {
+    pub fn restore(input: &[u8]) -> Result<Self, ModelError> {
+        Self::restore_with(input, &UserTransforms::default())
+    }
+
+    /// Restores formulas that can call `transforms`
+    pub fn restore_with(mut input: &[u8], transforms: &UserTransforms) -> Result<Self, ModelError> {
         let version: String = decode::from_read(&mut input)?;
         if version != VERSION {
             return Err(ModelError::Saved(format!(
@@ -194,8 +202,8 @@ impl FittedFormulas {
         let formulas = formulas
             .iter()
             .map(|(source, selection)| {
-                let formula =
-                    parse_one(source).map_err(|error| ModelError::Saved(error.to_string()))?;
+                let formula = parse_one(source, transforms)
+                    .map_err(|error| ModelError::Saved(error.to_string()))?;
                 Ok((formula, *selection))
             })
             .collect::<Result<Vec<_>, ModelError>>()?;
@@ -352,7 +360,8 @@ impl BuiltFormulas {
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&BuiltFormula>> {
-        let formula = parse_one(source)?;
+        let transforms = UserTransforms::from_formulas(self.iter().map(BuiltFormula::formula));
+        let formula = parse_one(source, &transforms)?;
         Ok(self.get(&formula))
     }
 
@@ -395,7 +404,7 @@ impl<'a> IntoIterator for &'a BuiltFormulas {
 pub enum ModelError {
     Validation(ValidationError),
     Transform(TransformError),
-    TransformCall(String),
+    TransformCall { call: String, error: TransformError },
     Saved(String),
 }
 
@@ -428,7 +437,8 @@ impl std::fmt::Display for ModelError {
         match self {
             Self::Validation(error) => error.fmt(f),
             Self::Transform(error) => error.fmt(f),
-            Self::TransformCall(message) | Self::Saved(message) => f.write_str(message),
+            Self::TransformCall { call, error } => write!(f, "{call}: {error}"),
+            Self::Saved(message) => f.write_str(message),
         }
     }
 }
@@ -467,7 +477,8 @@ mod tests {
     use polars::prelude::{BooleanChunked, DataFrame, PlSmallStr, df};
 
     fn fit_many(sources: &[&str], data: &DataFrame) -> BuiltFormulas {
-        let formulas = crate::parse_many(sources.iter().copied()).unwrap();
+        let formulas =
+            crate::parse_many(sources.iter().copied(), &crate::UserTransforms::default()).unwrap();
         formulas.fit(data, ColumnSelection::FullRank).unwrap()
     }
 
@@ -489,6 +500,61 @@ mod tests {
 
     fn mask(valid: &BooleanChunked) -> Vec<bool> {
         valid.iter().map(Option::unwrap).collect()
+    }
+
+    mod transforms {
+        use super::*;
+        use crate::transform::user::tests::{Closure, input};
+        use crate::{Components, FittedFormula, UserTransform, UserTransforms};
+        use std::sync::Arc;
+
+        fn transforms() -> UserTransforms {
+            let double = Closure(|call| Ok(Components::Single(input(call) * 2.0)));
+            let double = UserTransform::Stateless(Arc::new(double));
+            let transforms = ["double", "unused"].map(|name| (name.to_owned(), double.clone()));
+            UserTransforms::new(transforms).unwrap()
+        }
+
+        fn data() -> DataFrame {
+            df!("y" => [1.0, 2.0, 4.0], "x" => [1.0, 5.0, 3.0], "z" => [2.0, 1.0, 1.0]).unwrap()
+        }
+
+        fn fit(source: &str) -> BuiltFormulas {
+            let formulas = crate::parse_many([source], &transforms()).unwrap();
+            formulas.fit(&data(), ColumnSelection::FullRank).unwrap()
+        }
+
+        #[test]
+        fn formulas_that_call_transforms_are_found_by_their_source() {
+            let source = "y ~ z + double(x)";
+            let formulas = crate::parse_many([source], &transforms()).unwrap();
+            assert!(formulas.get_by_str(source).unwrap().is_some());
+            let models = fit(source);
+            assert!(models.get_by_str(source).unwrap().is_some());
+            assert!(models.fitted().get_by_str(source).unwrap().is_some());
+        }
+
+        #[test]
+        fn terms_that_call_transforms_can_be_selected() {
+            let models = fit("y ~ z + double(x)");
+            let model = models.iter().next().unwrap();
+            let selected = model.select_terms("double(x)", Role::Independent);
+            assert_eq!(names(&selected.unwrap()), ["double(x)"]);
+        }
+
+        #[test]
+        fn formulas_are_restored_with_the_transforms_that_they_call() {
+            let models = fit("y ~ x + [z ~ log(double(x))]");
+            let fitted = models.fitted();
+            let called = UserTransforms::from_formulas(fitted.iter().map(FittedFormula::formula));
+            assert!(called.transforms().keys().eq(["double"]));
+
+            let saved = fitted.save().unwrap();
+            let restored = FittedFormulas::restore_with(&saved, &called).unwrap();
+            assert_eq!(format!("{restored:?}"), format!("{fitted:?}"));
+            let error = FittedFormulas::restore(&saved).unwrap_err();
+            assert!(error.to_string().contains("unknown transform `double`"));
+        }
     }
 
     mod saved {
@@ -635,7 +701,7 @@ mod tests {
             ComponentKey::Scalar(Scalar::from(PlSmallStr::from(value)))
         }
 
-        fn keys(source: &str, role: Role) -> Vec<Vec<ComponentKey>> {
+        fn keys(source: &str, role: Role) -> Vec<Vec<Option<ComponentKey>>> {
             let data = df!(
                 "y" => [1.0, 2.0, 3.0, 4.0], "x" => [2.0, 3.0, 5.0, 7.0],
                 "g" => ["a", "b", "c", "c"],
@@ -647,7 +713,7 @@ mod tests {
                 .map(|column| {
                     column
                         .contributions()
-                        .map(|part| part.key().clone())
+                        .map(|part| part.key().cloned())
                         .collect()
                 })
                 .collect()
@@ -659,19 +725,16 @@ mod tests {
             let bins = "y ~ C(g, bin={'ab': ['a', 'b']}):x - 1";
             assert_eq!(
                 keys(bins, Role::Independent),
-                [
-                    [text("ab"), ComponentKey::None],
-                    [text("c"), ComponentKey::None]
-                ]
+                [[Some(text("ab")), None], [Some(text("c")), None]]
             );
-            let basis = [1_i64, 2].map(|index| [ComponentKey::Scalar(Scalar::from(index))]);
+            let basis = [1_i64, 2].map(|index| [Some(ComponentKey::Scalar(Scalar::from(index)))]);
             assert_eq!(keys("y ~ poly(x, 2) - 1", Role::Independent), basis);
 
             let first = ComponentKey::Scalar(Scalar::from(1_u64));
             let loading = ComponentKey::Tuple(vec![text("loading"), first]);
             assert_eq!(
                 keys("y ~ 1 | g[x]", Role::FixedEffect),
-                [[text("group")], [loading]]
+                [[Some(text("group"))], [Some(loading)]]
             );
         }
 
@@ -744,7 +807,7 @@ mod tests {
                 // A term without columns, and no terms at all
                 ("C(k)", Role::Independent, &[]),
                 ("x - x", Role::Independent, &[]),
-                ("k:h", Role::FixedEffect, &["G(h:k, intercept=true)[group]"]),
+                ("k:h", Role::FixedEffect, &["G(h:k, intercept=True)[group]"]),
             ] {
                 let selected = model.select_terms(query, role).unwrap();
                 assert_eq!(names(&selected), expected, "{query}");
@@ -830,7 +893,7 @@ mod tests {
         fn selections_keep_the_given_roles_in_formula_order() {
             let models = fit_many(&["y ~ x - 1 | g", "x ~ y - 1 | g"], &data());
             let roles = [Role::FixedEffect, Role::Dependent];
-            let group = "G(g, intercept=true)[group]";
+            let group = "G(g, intercept=True)[group]";
             let selected = models.select(&roles).unwrap();
             for (model, expected) in selected.iter().zip([["y", group], ["x", group]]) {
                 assert_eq!(names(model), expected);
@@ -989,7 +1052,7 @@ mod tests {
             let expected = df!(
                 "y" => [Some(1.0), None],
                 "x" => [Some(3.0), None],
-                "G(g, intercept=true)[group]" => [Some(0_u32), None],
+                "G(g, intercept=True)[group]" => [Some(0_u32), None],
             )
             .unwrap();
             for model in [&model, &model.transform(&data).unwrap()] {
@@ -1087,6 +1150,21 @@ mod tests {
             let centered = frame.column("center(x)").unwrap().f64().unwrap();
             let expected = [Some(-1.5), Some(-0.5), Some(0.5), Some(1.5), None];
             assert_eq!(centered.iter().collect::<Vec<_>>(), expected);
+        }
+
+        #[test]
+        fn rows_with_an_invalid_stateful_transform_are_left_out_of_outer_transforms() {
+            let data = df!(
+                "y" => [1.0, 2.0, 3.0, 4.0],
+                "x" => [1.0, 2.0, 3.0, 4.0],
+                "z" => [10.0, 20.0, 30.0, 1000.0],
+            )
+            .unwrap();
+            // `log(center(x))` is only finite in the last two rows
+            let model = fit("y ~ log(center(x)) + center(center(z))", &data);
+            let frame = model.design().unwrap();
+            let centered = frame.column("center(center(z))").unwrap().f64().unwrap();
+            assert_eq!(centered.to_vec(), [None, None, Some(-485.0), Some(485.0)]);
         }
 
         #[test]
