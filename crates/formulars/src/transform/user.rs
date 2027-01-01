@@ -6,9 +6,7 @@ use crate::formula::column_validity;
 use crate::parse::{is_built_in, is_identifier};
 use crate::render::render_label;
 use crate::{Components, Formula, Term};
-use polars::prelude::{
-    BooleanChunked, Column, DataFrame, IntoLazy, PlSmallStr, PolarsResult, Scalar, all_horizontal,
-};
+use polars::prelude::{Column, DataFrame, IntoLazy, PlSmallStr, Scalar, all_horizontal};
 use serde::{Deserialize, Serialize};
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -144,8 +142,8 @@ impl UserDefinition {
                 });
                 transform.transform(state, &columns.collect::<Vec<_>>())
             }
-        };
-        let output = output.map_err(TransformError::User)?;
+        }
+        .map_err(TransformError::User)?;
         let components = output.clone().map(|_| ());
         let columns = output
             .into_vec()
@@ -161,24 +159,27 @@ impl UserDefinition {
             let message = format!("returned {} rows instead of {rows}", column.len());
             return Err(TransformError::User(message.into()));
         }
-        let output = DataFrame::new(rows, columns)?;
-        // Rows with a missing or infinite argument are left out, so values for them would be ignored
-        if (&!valid_rows(&input.frame)? & &valid_rows(&output)?).any() {
+        let frame = DataFrame::new(rows, columns)?;
+        // Rows with a missing or infinite argument are left out to avoid learning invalid state
+        // Raise if user-defined transform makes invalid values valid to prevent silently ignoring them
+        // TODO: This means that currently fillna is rejected and should happen outside of `formulars`
+        let finite = |column: &Column| column_validity(column.name().clone(), false);
+        let arguments = input.frame.columns().iter().map(finite).collect::<Vec<_>>();
+        let values = frame.columns().iter().map(finite).collect::<Vec<_>>();
+        let filled = input
+            .frame
+            .hstack(frame.columns())?
+            .lazy()
+            .filter(all_horizontal(arguments)?.not())
+            .filter(all_horizontal(values)?)
+            .collect()?;
+        if filled.height() > 0 {
             let message = "returned values for rows that are left out because of missing or \
                            infinite values";
             return Err(TransformError::User(message.into()));
         }
-        Ok((components, output))
+        Ok((components, frame))
     }
-}
-
-/// Whether each row only has finite values
-fn valid_rows(frame: &DataFrame) -> PolarsResult<BooleanChunked> {
-    let names = frame.get_column_names_owned().into_iter();
-    let checks = names.map(|name| column_validity(name, false));
-    let valid = all_horizontal(checks.collect::<Vec<_>>())?;
-    let valid = frame.clone().lazy().select([valid]).collect()?;
-    Ok(valid.columns()[0].bool()?.clone())
 }
 
 impl TransformDefinition for UserDefinition {
@@ -265,7 +266,7 @@ pub(crate) mod tests {
     use crate::ComponentKey;
     use crate::{BuiltFormulas, ColumnSelection, FittedFormula, FittedFormulas};
     use crate::{ModelError, Role, StateValue};
-    use polars::prelude::{ChunkAgg, ChunkCompareIneq, IntoColumn, df};
+    use polars::prelude::{ChunkAgg, ChunkCompareIneq, IntoColumn, PolarsResult, df};
 
     type Call = fn(&UserCall) -> Result<Components<Column>, UserError>;
 
