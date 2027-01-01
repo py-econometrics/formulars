@@ -83,9 +83,6 @@ impl FactorData {
     }
 
     pub(crate) fn nullify_rows(&mut self, valid: &Bitmap) {
-        if valid.unset_bits() == 0 {
-            return;
-        }
         if let Some(codes) = &mut self.codes {
             codes.codes = nullify_rows(&codes.codes, valid);
         }
@@ -96,6 +93,10 @@ impl FactorData {
 }
 
 fn nullify_rows(column: &Column, valid: &Bitmap) -> Column {
+    if column.null_count() == valid.unset_bits() {
+        // Every invalid row is already null in the column
+        return column.clone();
+    }
     let series = column.as_materialized_series();
     let validity = match series.rechunk_validity() {
         Some(validity) => &validity & valid,
