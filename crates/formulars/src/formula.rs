@@ -1705,9 +1705,10 @@ pub(crate) fn evaluate_terms(
     }
     // Plain columns of labels are already encoded, and other factors need an explicit `C`
     for factor in terms.iter().flat_map(|term| term.factors()) {
+        let is_variable = factor.column().is_some();
         for column in lookup_factor(&factors, factor).values() {
-            // `BuiltFactor::columns` turns a Boolean into 0/1
-            if !column.dtype().is_bool() {
+            // `BuiltFactor::columns` turns a Boolean variable into 0/1
+            if !(is_variable && column.dtype().is_bool()) {
                 validate_numeric_field(&column.field())?;
             }
         }
