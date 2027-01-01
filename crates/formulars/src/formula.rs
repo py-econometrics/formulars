@@ -89,7 +89,7 @@ impl Definition<VariableState> for VariableDefinition {
         let input = if input.dtype() == &state.dtype || are_numbers {
             input.clone()
         } else if is_text(input.dtype()) && is_text(&state.dtype) {
-            // Compares by text. A text that the fitted type doesn't have becomes null
+            // Encoders then find levels by their text. Others are missing, as for the same type
             input.cast(&state.dtype)?
         } else {
             return Err(TransformError::InputTypeMismatch {
