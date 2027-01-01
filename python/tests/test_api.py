@@ -339,6 +339,19 @@ def test_pickling_a_selection_raises_type_error(data):
             pickle.dumps(value)
 
 
+@pytest.mark.parametrize("fitted", [polars.String, polars.Enum(["b", "a", "c"])])
+@pytest.mark.parametrize(
+    "changed", [polars.String, polars.Categorical, polars.Enum(["a", "b", "new"])]
+)
+def test_text_and_categories_are_compared_by_their_text(fitted, changed):
+    data = polars.DataFrame({"g": polars.Series(["a", "b", "c"], dtype=fitted)})
+    model = formulars.parse("0 ~ C(g, keep='b') - 1 | g").fit(data)[0]
+    new = polars.DataFrame({"g": polars.Series(["b", "new", "a"], dtype=changed)})
+    transformed = model.transform(new)
+    assert transformed.design().to_series().to_list() == [True, None, False]
+    assert transformed.fixed_effects[0].codes.to_list() == [1, None, 0]
+
+
 def test_categorical_codes_are_the_same_in_another_process():
     firm = polars.Series(["c", "a", "b"], dtype=polars.Categorical)
     data = polars.DataFrame({"y": [1.0, 2.0, 3.0], "firm": firm})
