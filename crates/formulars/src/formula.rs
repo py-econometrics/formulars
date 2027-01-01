@@ -504,7 +504,7 @@ impl Factor {
         }
     }
 
-    /// Encodes a bare variable with a text column in `data` as `C(variable)`.
+    /// Encodes a bare variable with a non-numeric column in `data` as `C(variable)`.
     fn lower(factor: &Arc<Self>, data: &DataFrame) -> Result<Arc<Self>, TransformError> {
         let FactorKind::Variable(variable) = &factor.kind else {
             return Ok(Arc::clone(factor));
@@ -512,7 +512,7 @@ impl Factor {
         let column = data.column(variable.definition().name())?;
         if !matches!(
             column.dtype(),
-            DataType::String | DataType::Categorical(..) | DataType::Enum(..)
+            DataType::String | DataType::Categorical(..) | DataType::Enum(..) | DataType::Boolean
         ) {
             return Ok(Arc::clone(factor));
         }
@@ -936,7 +936,7 @@ impl Expression {
         Ok(())
     }
 
-    /// A bare text column `x` is lowered into `C(x)`
+    /// A bare non-numeric column `x` is lowered into `C(x)` if its dtype is compatible
     fn lower(&self, data: &DataFrame) -> Result<Self, TransformError> {
         let terms = self
             .terms
@@ -1235,7 +1235,7 @@ impl Formulas {
         for formula in &self.formulas {
             formula.validate()?;
         }
-        // Lower bare text columns to categoricals
+        // Lower bare non-numeric columns to categoricals
         let lowered = self
             .formulas
             .iter()
@@ -1455,12 +1455,8 @@ impl BuiltFactor {
     pub(crate) fn columns(&self, positions: &BTreeSet<usize>) -> Result<Vec<Column>, ModelError> {
         let values = self.output.values();
         let Some(codes) = self.output.codes() else {
-            // `C` and fixed effects read a Boolean's levels, so it only becomes 0/1 here
-            let columns = positions.iter().map(|&position| match &values[position] {
-                column if column.dtype().is_bool() => column.cast(&DataType::Float64),
-                column => Ok(column.clone()),
-            });
-            return call_result(&self.fitted.factor, columns.collect::<PolarsResult<_>>());
+            let columns = positions.iter().map(|&position| values[position].clone());
+            return Ok(columns.collect());
         };
         let mut built = self.built.lock().expect("building doesn't panic");
         let missing = positions
@@ -1817,12 +1813,8 @@ pub(crate) fn evaluate_terms(
     }
     // Plain columns of labels are already encoded, and other factors need an explicit `C`
     for factor in terms.iter().flat_map(|term| term.factors()) {
-        let is_variable = factor.column().is_some();
         for column in lookup_factor(&factors, factor).values() {
-            // `BuiltFactor::columns` turns a Boolean variable into 0/1
-            if !(is_variable && column.dtype().is_bool()) {
-                validate_numeric_field(&column.field())?;
-            }
+            validate_numeric_field(&column.field())?;
         }
     }
     Ok(BuiltFactors { factors, valid })
@@ -2374,7 +2366,7 @@ mod tests {
     }
 
     #[test]
-    fn text_columns_are_categorical() {
+    fn text_and_boolean_columns_are_categorical() {
         let categories = Categories::random("test".into(), CategoricalPhysical::U32);
         let ordered = FrozenCategories::new(["a", "b"]).unwrap();
         let text = Column::new("g".into(), ["b", "a"]);
@@ -2383,6 +2375,7 @@ mod tests {
             text.cast(&DataType::from_categories(categories)).unwrap(),
             text.cast(&DataType::from_frozen_categories(ordered))
                 .unwrap(),
+            Column::new("g".into(), [true, false]),
         ] {
             let data = polars::df!("x" => [2.0, 3.0])
                 .unwrap()
@@ -2390,68 +2383,6 @@ mod tests {
                 .unwrap();
             let model = fit("0 ~ g:x + [x ~ g]", &data);
             assert_eq!(model.formula(), &formula("0 ~ C(g):x + [x ~ C(g)]"));
-        }
-    }
-
-    #[test]
-    fn boolean_columns_are_zero_or_one() {
-        let data = polars::df!(
-            "b" => [Some(true), Some(false), None],
-            "x" => [2.0, 3.0, 4.0],
-            "g" => ["a", "b", "b"],
-        )
-        .unwrap();
-        for (source, name, expected) in [
-            ("b ~ x", "b", [1.0, 0.0]),
-            ("0 ~ b", "b", [1.0, 0.0]),
-            ("0 ~ b + C(b) | b", "b", [1.0, 0.0]),
-            ("0 ~ b:x", "b:x", [2.0, 0.0]),
-            ("0 ~ i(g, b)", "C(g)[`a`]:b", [1.0, 0.0]),
-        ] {
-            let model = fit(source, &data);
-            let new = model.transform(&data).unwrap();
-            for design in [model.design().unwrap(), new.design().unwrap()] {
-                let values = design.column(name).unwrap().f64().unwrap().to_vec();
-                let expected = [Some(expected[0]), Some(expected[1]), None];
-                assert_eq!(values, expected, "{source}");
-            }
-        }
-    }
-
-    #[test]
-    fn functions_read_booleans_as_zero_or_one() {
-        let booleans = polars::df!(
-            "b" => [Some(true), Some(false), Some(false), None],
-            "c" => [true, true, false, true],
-            "x" => [2.0, 3.0, 4.0, 5.0],
-        )
-        .unwrap();
-        let mut numbers = booleans.clone();
-        for name in ["b", "c"] {
-            let column = booleans.column(name).unwrap().cast(&DataType::Int64);
-            numbers.with_column(column.unwrap()).unwrap();
-        }
-        for source in [
-            "I(b*x)",
-            "I(b*c)",
-            "I(b + c)",
-            "I(1 - b)",
-            "I(b**2)",
-            "I(b/2)",
-            "exp(b)",
-            "sqrt(b)",
-            "scale(b)",
-            "center(b)",
-            "poly(b, 1)",
-            "log(exp(b))",
-        ] {
-            let [model, expected] = [&booleans, &numbers].map(|data| {
-                let model = fit(&format!("0 ~ {source} - 1"), data);
-                [design(&model), design(&model.transform(data).unwrap())]
-            });
-            for (design, expected) in model.iter().zip(&expected) {
-                assert!(design.equals_missing(expected), "{source}: {design}");
-            }
         }
     }
 

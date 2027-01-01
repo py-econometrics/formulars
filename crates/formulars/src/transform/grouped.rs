@@ -1,4 +1,4 @@
-use super::input::{PreparedInput, output_column_name, validate_numeric_input};
+use super::input::{PreparedInput, output_column_name, validate_numeric_field};
 use super::{ArgumentCount, ParameterValue, TransformDefinition};
 use crate::render::render_call;
 use crate::{ComponentKey, Components, TransformError};
@@ -64,7 +64,7 @@ impl GroupedTransform {
         inputs: &'a PreparedInput,
     ) -> Result<(&'a Column, &'a [Column]), TransformError> {
         for field in &inputs.fields[1..] {
-            validate_numeric_input(field)?;
+            validate_numeric_field(field)?;
         }
         let (group, loadings) = inputs.frame.columns().split_at(1);
         Ok((&group[0], loadings))
@@ -116,18 +116,14 @@ mod tests {
 
     #[test]
     fn loadings_are_floats() {
-        let data = df!(
-            "g" => ["a", "b"], "b" => [true, false], "x" => [1, 2], "z" => [0.5_f32, 1.5],
-        )
-        .unwrap();
-        let loadings = loadings("g[b, x, z]", &data).unwrap();
+        let data = df!("g" => ["a", "b"], "x" => [1, 2], "z" => [0.5_f32, 1.5]).unwrap();
+        let loadings = loadings("g[x, z]", &data).unwrap();
         let values = loadings
             .columns()
             .iter()
             .map(|column| column.f64().unwrap());
         let values = values.map(|column| column.to_vec()).collect::<Vec<_>>();
-        let expected = [[1.0, 0.0], [1.0, 2.0], [0.5, 1.5]];
-        assert_eq!(values, expected.map(|values| values.map(Some)));
+        assert_eq!(values, [[1.0, 2.0].map(Some), [0.5, 1.5].map(Some)]);
     }
 
     #[test]
@@ -139,7 +135,12 @@ mod tests {
     #[test]
     fn loadings_must_be_numeric() {
         let mut data = df!("g" => ["a", "b"], "x" => [1, 2]).unwrap();
-        for dtype in [DataType::String, DataType::Date, DataType::Null] {
+        for dtype in [
+            DataType::String,
+            DataType::Boolean,
+            DataType::Date,
+            DataType::Null,
+        ] {
             let z = Column::new("z".into(), [1, 0]).cast(&dtype).unwrap();
             data.with_column(z).unwrap();
             assert!(loadings("g[x, z]", &data).is_err(), "{dtype}");

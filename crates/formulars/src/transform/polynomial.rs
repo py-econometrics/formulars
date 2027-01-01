@@ -1,7 +1,7 @@
 use crate::fit::Definition;
 use crate::formula::{ComponentKey, Components};
 use crate::transform::input::{
-    PreparedInput, argument_column_name, output_column_name, validate_numeric_input,
+    PreparedInput, argument_column_name, output_column_name, validate_numeric_field,
 };
 use crate::transform::{ParameterValue, TransformDefinition};
 use crate::{ArgumentCount, TransformError};
@@ -276,7 +276,7 @@ impl Definition<PolynomialState> for PolynomialDefinition {
     fn fit(&self, inputs: &PreparedInput) -> Result<PolynomialState, TransformError> {
         let (field, _) = inputs.single()?;
 
-        validate_numeric_input(field)?;
+        validate_numeric_field(field)?;
 
         Ok(if self.raw {
             PolynomialState::Raw

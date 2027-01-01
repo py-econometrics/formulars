@@ -476,7 +476,7 @@ mod tests {
     #[test]
     fn numeric_functions_reject_other_types() {
         let x = Column::new("x".into(), [1, 0]);
-        for dtype in [DataType::String, DataType::Date] {
+        for dtype in [DataType::String, DataType::Boolean, DataType::Date] {
             let z = Column::new("z".into(), [1.0, 2.0]);
             let data = DataFrame::new(2, vec![x.cast(&dtype).unwrap(), z]).unwrap();
             for source in [

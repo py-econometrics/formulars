@@ -86,14 +86,6 @@ impl PreparedInput {
     }
 }
 
-/// Like `validate_numeric_field`, but accepts a Boolean input of a function, which is 0/1
-pub(super) fn validate_numeric_input(field: &Field) -> Result<(), TransformError> {
-    if field.dtype().is_bool() {
-        return Ok(());
-    }
-    validate_numeric_field(field)
-}
-
 pub(crate) fn validate_numeric_field(field: &Field) -> Result<(), TransformError> {
     if !field.dtype().is_primitive_numeric() {
         return Err(TransformError::NonNumericInput {

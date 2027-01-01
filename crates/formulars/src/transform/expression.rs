@@ -1,4 +1,4 @@
-use super::input::{PreparedInput, output_column_name, validate_numeric_input};
+use super::input::{PreparedInput, output_column_name, validate_numeric_field};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use polars::error::PolarsError;
 use polars::prelude::{
@@ -52,7 +52,7 @@ enum InputPolicy {
 impl InputPolicy {
     fn validate(self, input: &Field) -> Result<(), TransformError> {
         match self {
-            Self::NumericFloat64 => validate_numeric_input(input),
+            Self::NumericFloat64 => validate_numeric_field(input),
         }
     }
 

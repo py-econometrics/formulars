@@ -1,10 +1,10 @@
 //! `center(x)`, `scale(x)` and `standardize(x)`, which learn the mean (and standard deviation)
 //! of `x` when fitting and reuse them when transforming new data.
 
-use super::input::{PreparedInput, output_column_name, validate_numeric_input};
+use super::input::{PreparedInput, output_column_name, validate_numeric_field};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use crate::fit::Definition;
-use polars::prelude::{Column, DataFrame, DataType, IntoLazy, NULL, col, lit, when};
+use polars::prelude::{DataFrame, IntoLazy, NULL, col, lit, when};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,23 +45,13 @@ impl TransformDefinition for StandardizeDefinition {
     }
 }
 
-/// The input column, with a Boolean as 0/1
-fn numeric_input(inputs: &PreparedInput) -> Result<Column, TransformError> {
-    let (field, input) = inputs.single()?;
-    validate_numeric_input(field)?;
-    Ok(if input.dtype().is_bool() {
-        input.cast(&DataType::Float64)?
-    } else {
-        input.clone()
-    })
-}
-
 impl Definition<StandardizeState> for StandardizeDefinition {
     type Input = PreparedInput;
     type Output = DataFrame;
 
     fn fit(&self, inputs: &PreparedInput) -> Result<StandardizeState, TransformError> {
-        let input = numeric_input(inputs)?;
+        let (field, input) = inputs.single()?;
+        validate_numeric_field(field)?;
         // Skip non-finite values
         let input = input.as_materialized_series();
         let values = input.filter(&input.is_finite()?)?;
@@ -100,7 +90,7 @@ impl Definition<StandardizeState> for StandardizeDefinition {
         state: &StandardizeState,
         inputs: &PreparedInput,
     ) -> Result<Self::Output, TransformError> {
-        let input = numeric_input(inputs)?;
+        let (_, input) = inputs.single()?;
         // Non-finite values become missing
         let column = col(input.name().clone());
         let finite = when(column.clone().is_finite())
@@ -112,7 +102,7 @@ impl Definition<StandardizeState> for StandardizeDefinition {
             None => centered,
         }
         .alias(output_column_name(0));
-        let output = input.into_frame().lazy().select([expression]).collect()?;
+        let output = inputs.frame.clone().lazy().select([expression]).collect()?;
         Ok(output)
     }
 }
