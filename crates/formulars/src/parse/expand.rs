@@ -41,20 +41,12 @@ impl FormulaAst {
         cartesian_product_with(
             &left_right,
             &fixed_effects,
-            |(left, right), fixed_effects| {
-                let right = if fixed_effects.has_fixed_effect_intercept() {
-                    right.without_intercept()
-                } else {
-                    right
-                };
-
-                formula::Formula {
-                    expressions: std::collections::BTreeMap::from([
-                        (crate::Role::Dependent, left),
-                        (crate::Role::Independent, right),
-                        (crate::Role::FixedEffect, fixed_effects),
-                    ]),
-                }
+            |(left, right), fixed_effects| formula::Formula {
+                expressions: std::collections::BTreeMap::from([
+                    (crate::Role::Dependent, left),
+                    (crate::Role::Independent, right),
+                    (crate::Role::FixedEffect, fixed_effects),
+                ]),
             },
         )
     }

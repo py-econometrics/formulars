@@ -157,7 +157,8 @@ impl CategoricalDefinition {
     /// Converts a level named by `parameter` to the input dtype.
     ///
     /// String levels for categorical and enum inputs are resolved through the
-    /// existing dictionary without inserting new levels. Numeric levels may
+    /// existing dictionary without inserting new levels. A number stands for its
+    /// text there: `1` is '1' but not '1.0'. Numeric levels for numeric inputs may
     /// convert between integer widths, between float widths, or between an
     /// integer and a float of the same value. A level without such a value is
     /// returned unchanged and equals no fitted level. Other dtype combinations
@@ -176,10 +177,10 @@ impl CategoricalDefinition {
             // Source and target dtype match
             (source, target) if source == target => level.clone(),
             // Target is Categorical/Enum; check if level is in observed levels
-            (DataType::String, DataType::Categorical(_, mapping) | DataType::Enum(_, mapping)) => {
-                let value = level.as_any_value();
-                let label = value.str_value();
-                let code = mapping.get_cat(label.as_ref()).ok_or_else(|| {
+            (source, DataType::Categorical(_, mapping) | DataType::Enum(_, mapping))
+                if source == &DataType::String || source.is_primitive_numeric() =>
+            {
+                let code = mapping.get_cat(&render_scalar(level)).ok_or_else(|| {
                     TransformError::InvalidParameter(format!(
                         "`{parameter}` value {} is not among the fitted levels",
                         render_literal(level),
@@ -734,9 +735,13 @@ mod tests {
     fn levels_are_selected_by_value() {
         let labels = Column::new("x".into(), ["a", "b"]);
         let [categorical, enumeration] = native_dtypes(["a", "b", "c"]);
+        let numbers = Column::new("x".into(), ["-1", "2.0"]);
+        let [categorical_numbers, enum_numbers] = native_dtypes(["-1", "2.0", "3"]);
         for (x, level, expected) in [
             (labels.cast(&categorical).unwrap(), "'a'", "b"),
             (labels.cast(&enumeration).unwrap(), "'a'", "b"),
+            (numbers.cast(&categorical_numbers).unwrap(), "-1", "2.0"),
+            (numbers.cast(&enum_numbers).unwrap(), "[2.0]", "-1"),
             (Column::new("x".into(), [1_u32, 2]), "1", "2"),
             (Column::new("x".into(), [0.1_f32, 0.2]), "0.1", "0.2"),
             (Column::new("x".into(), [1, 2]), "1.0", "2"),
@@ -752,10 +757,15 @@ mod tests {
     fn values_that_equal_no_level_are_rejected() {
         let labels = Column::new("x".into(), ["a", "b"]);
         let [categorical, enumeration] = native_dtypes(["a", "b", "c"]);
+        let texts = Column::new("x".into(), ["1.0", "True"]);
+        let [_, enum_texts] = native_dtypes(["1.0", "True", "2"]);
         for (x, level) in [
             (labels.cast(&categorical).unwrap(), "'c'"),
             // Declared, but not in the data
             (labels.cast(&enumeration).unwrap(), "'c'"),
+            // Numbers match by text, and Booleans don't match at all
+            (texts.cast(&enum_texts).unwrap(), "1"),
+            (texts.cast(&enum_texts).unwrap(), "true"),
             // Wraps around to the value of the column
             (Column::new("x".into(), [u32::MAX]), "-1"),
             (Column::new("x".into(), [1]), "1.5"),
@@ -769,6 +779,7 @@ mod tests {
             (Column::new("x".into(), [1]), "true"),
             (Column::new("x".into(), [true]), "1"),
             (Column::new("x".into(), [1]), "'1'"),
+            (Column::new("x".into(), ["1"]), "1"),
         ] {
             let result = fit(&format!("C(x, omit={level})"), &x.into_frame());
             assert!(result.is_err(), "{level}");
@@ -814,6 +825,15 @@ mod tests {
         let data = df!("x" => ["a", "b", "c"]).unwrap();
         let model = fit("C(x, bin={'a': ['a', 'b']}, omit='a')", &data).unwrap();
         assert_eq!(levels(&model), ["c"]);
+        let [_, enumeration] = native_dtypes(["0", "1", "2"]);
+        let numbers = Column::new("x".into(), ["0", "1", "2"]);
+        let data = numbers.cast(&enumeration).unwrap().into_frame();
+        // `omit=1` means the level '1', not the bin '1'
+        let error = fit("C(x, bin={'1': [0, 1]}, omit=1)", &data).unwrap_err();
+        assert!(error.to_string().contains("merged into bin '1'"), "{error}");
+        // `omit='1'` names the bin
+        let model = fit("C(x, bin={'1': [0, 1]}, omit='1')", &data).unwrap();
+        assert_eq!(levels(&model), ["2"]);
     }
 
     #[test]
