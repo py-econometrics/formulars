@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IntegerEncodingDefinition;
 
+impl IntegerEncodingDefinition {
+    pub(crate) const NAME: &str = "F";
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct IntegerEncodingState {
     fields: Vec<Field>,
@@ -19,10 +23,6 @@ pub(crate) struct IntegerEncodingState {
 }
 
 impl TransformDefinition for IntegerEncodingDefinition {
-    fn expands(&self) -> bool {
-        false
-    }
-
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::AtLeast(1)
     }
@@ -31,12 +31,12 @@ impl TransformDefinition for IntegerEncodingDefinition {
         true
     }
 
-    fn name(&self) -> &'static str {
-        "F"
+    fn name(&self) -> &str {
+        Self::NAME
     }
 
     /// The names of the distinct arguments, joined by `:`
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
+    fn render(&self, arguments: &[&str]) -> PlSmallStr {
         // Repeated arguments are encoded once, as the inputs are deduplicated
         let mut distinct = Vec::with_capacity(arguments.len());
         for &argument in arguments {
