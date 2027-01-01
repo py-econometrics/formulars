@@ -126,19 +126,19 @@ impl ExpressionTransform {
     pub(crate) const LOG2: Self = Self {
         name: "log2",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(|x| map_values(x, f64::log2)),
+        build: ExpressionBuilder::UnaryFunction(|x| map_values(x, f64::log2)),
     };
 
     pub(crate) const LOG10: Self = Self {
         name: "log10",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(|x| map_values(x, f64::log10)),
+        build: ExpressionBuilder::UnaryFunction(|x| map_values(x, f64::log10)),
     };
 
     pub(crate) const LOG1P: Self = Self {
         name: "log1p",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(Expr::log1p),
+        build: ExpressionBuilder::UnaryFunction(Expr::log1p),
     };
 
     pub(crate) const EXP: Self = Self {
@@ -156,7 +156,7 @@ impl ExpressionTransform {
     pub(crate) const ABS: Self = Self {
         name: "abs",
         input_policy: InputPolicy::NumericFloat64,
-        build: ExpressionBuilder::Unary(|x| map_values(x, f64::abs)),
+        build: ExpressionBuilder::UnaryFunction(|x| map_values(x, f64::abs)),
     };
 
     pub(crate) const ADD: Self = Self {
