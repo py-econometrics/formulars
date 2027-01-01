@@ -1,4 +1,4 @@
-use super::input::{PreparedInput, output_column_name, validate_numeric_field};
+use super::input::{PreparedInput, output_column_name};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use polars::error::PolarsError;
 use polars::prelude::{DataFrame, DataType, Expr, IntoLazy, col, lit};
@@ -131,10 +131,7 @@ impl ExpressionTransform {
     }
 
     pub(crate) fn transform(&self, inputs: &PreparedInput) -> Result<DataFrame, TransformError> {
-        for field in &inputs.fields {
-            validate_numeric_field(field)?;
-        }
-        let frame = inputs.frame.clone();
+        let frame = inputs.to_numeric()?.frame;
         let height = frame.height();
         // Integer arithmetic would truncate `1 / 2` and overflow
         let expressions = frame
