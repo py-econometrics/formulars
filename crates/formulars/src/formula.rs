@@ -180,7 +180,7 @@ impl FittedFixedEffect {
                 let parts = variables.iter().map(|(variable, levels)| {
                     let level = levels.get(row).expect("the row is in bounds");
                     let level = Scalar::new(levels.dtype().clone(), level.into_static());
-                    variable.render_with_key(&ComponentKey::Scalar(level))
+                    variable.render_with_key(Some(&ComponentKey::Scalar(level)))
                 });
                 parts.collect::<Vec<_>>().join(":")
             })
