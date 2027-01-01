@@ -303,6 +303,15 @@ impl Factor {
         Ok(expands)
     }
 
+    fn collect_factors<'a>(self: &'a Arc<Self>, output: &mut Vec<&'a Arc<Self>>) {
+        if let FactorKind::Call { arguments, .. } = &self.kind {
+            for argument in arguments {
+                argument.collect_factors(output);
+            }
+        }
+        output.push(self);
+    }
+
     pub fn call(&self) -> Option<TransformCall<'_>> {
         match &self.kind {
             FactorKind::Call {
@@ -495,7 +504,7 @@ impl Factor {
 
 #[derive(Clone, Copy, Debug)]
 pub struct TransformCall<'a> {
-    transform: &'a Transform,
+    pub(crate) transform: &'a Transform,
     inputs: &'a [Arc<Factor>],
 }
 
@@ -681,6 +690,14 @@ impl Term {
             TermKind::Factor(factor) => Some(factor),
             TermKind::Interaction { interaction, .. } => Some(interaction),
         }
+    }
+
+    pub(crate) fn all_factors(&self) -> Vec<&Arc<Factor>> {
+        let mut factors = Vec::new();
+        if let Some(source) = self.source() {
+            source.collect_factors(&mut factors);
+        }
+        factors
     }
 
     pub(crate) fn intercept() -> Self {
@@ -1113,7 +1130,7 @@ impl Formulas {
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&Formula>> {
-        let query = parse_one(source)?;
+        let query = parse_one(source, &UserTransforms::from_formulas(self.iter()))?;
         Ok(self.iter().find(|formula| **formula == query))
     }
 
@@ -1151,8 +1168,11 @@ impl Formulas {
     }
 }
 
-pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
-    let mut formulas = crate::parse(source)?;
+pub(crate) fn parse_one<'a>(
+    source: &'a str,
+    transforms: &UserTransforms,
+) -> ParseResult<'a, Formula> {
+    let mut formulas = crate::parse_many([source], transforms)?;
     if formulas.len() == 1 {
         return Ok(formulas.formulas.pop().expect("exactly one formula"));
     }
@@ -1496,7 +1516,7 @@ impl<'a> FormulaColumn<'a> {
 }
 
 fn evaluate_factors(
-    scheduled: &[Arc<Factor>],
+    scheduled: &[&Arc<Factor>],
     mut evaluated: Vec<BuiltFactor>,
     data: &DataFrame,
     mode: Mode,
@@ -1624,36 +1644,20 @@ fn call_result<T>(
     })
 }
 
-fn schedule_factors(terms: &[&Term]) -> Vec<Arc<Factor>> {
-    fn schedule(factor: &Arc<Factor>, scheduled: &mut Vec<Arc<Factor>>) {
-        // Skip a factor that is already scheduled.
-        if scheduled.iter().any(|entry| factor.is_same(entry)) {
-            return;
-        }
-        // Traverse arguments of factor call recursively.
-        if let FactorKind::Call { arguments, .. } = &factor.kind {
-            for argument in arguments {
-                schedule(argument, scheduled);
-            }
-        }
-        // At this point, arguments have been scheduled before the parent factor.
-        scheduled.push(Arc::clone(factor));
-    }
-
-    let mut scheduled = Vec::new();
-    for term in terms {
-        // Scheduling a term's source also schedules its factors
-        if let Some(source) = term.source() {
-            schedule(source, &mut scheduled);
+fn schedule_factors<'a>(terms: &[&'a Term]) -> Vec<&'a Arc<Factor>> {
+    let mut scheduled = Vec::<&Arc<Factor>>::new();
+    for factor in terms.iter().flat_map(|term| term.all_factors()) {
+        if !scheduled.iter().any(|entry| factor.is_same(entry)) {
+            scheduled.push(factor);
         }
     }
-
     scheduled
 }
 
 pub(crate) fn input_names(terms: &[&Term]) -> BTreeSet<PlSmallStr> {
-    schedule_factors(terms)
+    terms
         .iter()
+        .flat_map(|term| term.all_factors())
         .filter_map(|factor| factor.column().map(PlSmallStr::from))
         .collect()
 }
@@ -1672,8 +1676,7 @@ pub(crate) fn evaluate_terms(
         .chain(terms.iter().filter_map(|term| term.source()))
         .collect::<Vec<_>>();
     let (stateless, stateful): (Vec<_>, Vec<_>) = scheduled
-        .iter()
-        .cloned()
+        .into_iter()
         .partition(|factor| factor.is_stateless());
 
     // Stateful transforms are only fitted on rows that are valid in every stateless factor
@@ -1856,7 +1859,7 @@ mod tests {
     use polars::prelude::{CategoricalPhysical, Categories, FrozenCategories};
 
     fn formula(source: &str) -> Formula {
-        parse_one(source).unwrap()
+        parse_one(source, &UserTransforms::default()).unwrap()
     }
 
     /// The first model of `source`, which keeps linearly dependent columns
@@ -1951,7 +1954,11 @@ mod tests {
         ] {
             for formula in &crate::parse(source).unwrap() {
                 let displayed = formula.to_string();
-                assert_eq!(&parse_one(&displayed).unwrap(), formula, "{displayed}");
+                assert_eq!(
+                    &parse_one(&displayed, &UserTransforms::default()).unwrap(),
+                    formula,
+                    "{displayed}"
+                );
             }
         }
     }

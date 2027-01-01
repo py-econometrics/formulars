@@ -829,7 +829,11 @@ pub fn parse_many<'a>(
     Ok(Formulas::new(formulas))
 }
 
-pub(crate) fn parse_term<'a>(source: &'a str, role: Role) -> ParseResult<'a, Expression> {
+pub(crate) fn parse_term<'a>(
+    source: &'a str,
+    role: Role,
+    transforms: &UserTransforms,
+) -> ParseResult<'a, Expression> {
     let parser = |cursor: &mut Input<'a>| -> ModalResult<Expression> {
         let mut alternatives = match role {
             Role::Dependent | Role::Independent => {
@@ -846,7 +850,7 @@ pub(crate) fn parse_term<'a>(source: &'a str, role: Role) -> ParseResult<'a, Exp
 
     delimited(multispace0, parser, (multispace0, eof)).parse(Input {
         input: source,
-        state: UserTransforms::default(),
+        state: transforms.clone(),
     })
 }
 
