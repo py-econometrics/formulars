@@ -83,6 +83,19 @@ pub(super) enum StepwiseOperator {
     Mvsw,
 }
 
+impl StepwiseOperator {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "sw" => Some(Self::Sw),
+            "sw0" => Some(Self::Sw0),
+            "csw" => Some(Self::Csw),
+            "csw0" => Some(Self::Csw0),
+            "mvsw" => Some(Self::Mvsw),
+            _ => None,
+        }
+    }
+}
+
 /// A term and whether it was written as `I(...)`, because `I(x)` parses to `x`
 #[derive(PartialEq)]
 pub(super) struct WrittenTerm {

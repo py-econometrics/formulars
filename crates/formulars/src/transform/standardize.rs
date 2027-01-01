@@ -1,7 +1,7 @@
 //! `center(x)`, `scale(x)` and `standardize(x)`, which learn the mean (and standard deviation)
 //! of `x` when fitting and reuse them when transforming new data.
 
-use super::input::{PreparedInput, output_column_name, validate_numeric_field};
+use super::input::{PreparedInput, output_column_name, validate_numeric_input};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use polars::prelude::{Column, DataFrame, DataType, IntoLazy, NULL, col, lit, when};
@@ -32,16 +32,12 @@ pub(crate) struct StandardizeState {
 }
 
 impl TransformDefinition for StandardizeDefinition {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         match self.ddof {
             None => "center",
             Some(0) => "standardize",
             Some(_) => "scale",
         }
-    }
-
-    fn expands(&self) -> bool {
-        false
     }
 
     fn argument_count(&self) -> ArgumentCount {
@@ -52,7 +48,7 @@ impl TransformDefinition for StandardizeDefinition {
 /// The input column, with a Boolean as 0/1
 fn numeric_input(inputs: &PreparedInput) -> Result<Column, TransformError> {
     let (field, input) = inputs.single()?;
-    validate_numeric_field(field)?;
+    validate_numeric_input(field)?;
     Ok(if input.dtype().is_bool() {
         input.cast(&DataType::Float64)?
     } else {

@@ -1,13 +1,13 @@
 use crate::fit::Definition;
-use crate::formula::ComponentKey;
+use crate::formula::{ComponentKey, Components};
 use crate::transform::input::{
-    PreparedInput, argument_column_name, output_column_name, validate_numeric_field,
+    PreparedInput, argument_column_name, output_column_name, validate_numeric_input,
 };
-use crate::transform::{ParameterValue, TransformDefinition, call_name};
+use crate::transform::{ParameterValue, TransformDefinition};
 use crate::{ArgumentCount, TransformError};
 use polars::prelude::{
     AnyValue, Column, DataFrame, DataType, Expr, Float64Chunked, IntoColumn, IntoLazy, NULL,
-    PlSmallStr, Scalar, col, lit, when,
+    Scalar, col, lit, when,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -50,27 +50,22 @@ impl PolynomialDefinition {
 
         Ok(Self { degree, raw })
     }
-    pub(super) fn components(&self) -> Vec<ComponentKey> {
-        (1..=self.degree)
-            .map(|basis_index| ComponentKey::Scalar(Scalar::from(basis_index as i64)))
-            .collect()
+    pub(super) fn components(&self) -> Components<()> {
+        let key = |basis_index| ComponentKey::Scalar(Scalar::from(basis_index as i64));
+        Components::Expanded((1..=self.degree).map(|index| (key(index), ())).collect())
     }
 }
 
 impl TransformDefinition for PolynomialDefinition {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "poly"
-    }
-
-    fn expands(&self) -> bool {
-        true
     }
 
     fn argument_count(&self) -> ArgumentCount {
         ArgumentCount::Exactly(1)
     }
 
-    fn parameters(&self) -> BTreeMap<&'static str, ParameterValue> {
+    fn parameters(&self) -> BTreeMap<&str, ParameterValue> {
         BTreeMap::from([
             (
                 Self::DEGREE_PARAMETER,
@@ -81,19 +76,6 @@ impl TransformDefinition for PolynomialDefinition {
                 ParameterValue::Scalar(Scalar::from(self.raw)),
             ),
         ])
-    }
-
-    fn call_name(&self, arguments: &[&str]) -> PlSmallStr {
-        let degree = format!("{}={}", Self::DEGREE_PARAMETER, self.degree);
-        let raw = format!("{}={}", Self::RAW_PARAMETER, self.raw);
-
-        call_name(
-            self.name(),
-            arguments
-                .iter()
-                .copied()
-                .chain([degree.as_str(), raw.as_str()]),
-        )
     }
 }
 
@@ -294,7 +276,7 @@ impl Definition<PolynomialState> for PolynomialDefinition {
     fn fit(&self, inputs: &PreparedInput) -> Result<PolynomialState, TransformError> {
         let (field, _) = inputs.single()?;
 
-        validate_numeric_field(field)?;
+        validate_numeric_input(field)?;
 
         Ok(if self.raw {
             PolynomialState::Raw

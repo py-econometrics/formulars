@@ -76,7 +76,7 @@ fn reference_levels(metadata: &ColumnMetadata) -> usize {
 #[derive(Default)]
 struct Variables<'a> {
     categorical: Vec<&'a Factor>,
-    opaque: Vec<(&'a Factor, &'a ComponentKey)>,
+    opaque: Vec<(&'a Factor, Option<&'a ComponentKey>)>,
 }
 
 impl<'a> Variables<'a> {
@@ -167,7 +167,7 @@ mod tests {
         let model = fit("y ~ C(a) | a", ColumnSelection::All);
         assert_eq!(
             columns(&model, Role::Independent),
-            ["C(a)[`p`]", "C(a)[`q`]", "C(a)[`r`]"]
+            ["1", "C(a)[`p`]", "C(a)[`q`]", "C(a)[`r`]"]
         );
     }
 
@@ -337,8 +337,8 @@ mod tests {
                 "1",
                 "x",
                 "t",
-                "poly(x, degree=2, raw=false)[1]",
-                "poly(x, degree=2, raw=false)[2]"
+                "poly(x, degree=2, raw=False)[1]",
+                "poly(x, degree=2, raw=False)[2]"
             ]
         );
     }
@@ -346,6 +346,7 @@ mod tests {
     #[test]
     fn a_fixed_effect_absorbs_functions_of_its_group() {
         for source in [
+            "y ~ 1 | a",
             "y ~ C(a) | a",
             "y ~ C(a, bin={'pq': ['p', 'q']}) | a",
             "y ~ C(a)*C(b) | a:b",
@@ -359,7 +360,9 @@ mod tests {
 
     #[test]
     fn a_fixed_effect_absorbs_the_constant() {
-        assert_eq!(full_rank("y ~ C(a) - 1 | b"), ["C(a)[`q`]", "C(a)[`r`]"]);
+        for source in ["y ~ C(a) | b", "y ~ C(a) - 1 | b"] {
+            assert_eq!(full_rank(source), ["C(a)[`q`]", "C(a)[`r`]"], "{source}");
+        }
     }
 
     #[test]
