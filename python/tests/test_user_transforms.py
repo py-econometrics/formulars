@@ -98,10 +98,10 @@ def test_formulas_with_functions_can_be_pickled(data):
 
 
 def test_states_are_reused_on_new_data(data):
-    def fit(x, p):
+    def fit(x, *, p):
         return TransformState(lower_bound=x.quantile(p), upper_bound=x.quantile(1 - p))
 
-    def transform(state, x, p):
+    def transform(state, x):
         return x.clip(**state)
 
     winsorize = StatefulTransform(fit=fit, transform=transform)
@@ -158,8 +158,9 @@ def test_methods_are_rejected():
         StatefulTransform(fit=center.fit, transform=center.transform)
 
 
-def test_both_functions_need_the_same_parameters():
-    with pytest.raises(TypeError, match="then the parameters of `fit`"):
-        StatefulTransform(
-            fit=lambda x, p=1: TransformState(), transform=lambda state, x, p=2: x
-        )
+@pytest.mark.parametrize(
+    "transform", [lambda state, z, x: x, lambda state, x, z, p=1: x]
+)
+def test_transform_must_take_the_columns_of_fit(transform):
+    with pytest.raises(TypeError, match=r"the columns of `fit` \(x, z\), received"):
+        StatefulTransform(fit=lambda x, z, p=1: TransformState(), transform=transform)

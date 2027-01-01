@@ -76,17 +76,22 @@ impl formulars::StatefulTransform for PythonTransform {
         call: &formulars::UserCall,
     ) -> Result<formulars::Components<Column>, formulars::UserError> {
         Python::attach(|py| {
-            let (arguments, keywords) = python_arguments(py, call)?;
             let inner = state.clone();
-            let arguments = PyTuple::new(py, [TransformState { inner }])?
-                .as_sequence()
-                .concat(arguments.as_sequence())?
-                .to_tuple()?;
-            let transform = self.object.bind(py);
-            let output = transform.call_method("transform", arguments, Some(&keywords))?;
+            let mut arguments = vec![TransformState { inner }.into_bound_py_any(py)?];
+            for argument in &call.arguments {
+                if let formulars::UserArgument::Input(column) = argument {
+                    arguments.push(python_series(py, column)?);
+                }
+            }
+            let arguments = PyTuple::new(py, arguments)?;
+            let output = self.object.bind(py).call_method1("transform", arguments)?;
             Ok(python_output(output)?)
         })
     }
+}
+
+fn python_series<'py>(py: Python<'py>, column: &Column) -> PyResult<Bound<'py, PyAny>> {
+    PySeries(column.as_materialized_series().clone()).into_bound_py_any(py)
 }
 
 fn python_arguments<'py>(
@@ -94,10 +99,7 @@ fn python_arguments<'py>(
     call: &formulars::UserCall,
 ) -> PyResult<(Bound<'py, PyTuple>, Bound<'py, PyDict>)> {
     let arguments = call.arguments.iter().map(|argument| match argument {
-        formulars::UserArgument::Input(column) => {
-            let series = PySeries(column.as_materialized_series().clone());
-            Ok(series.into_pyobject(py)?.unbind())
-        }
+        formulars::UserArgument::Input(column) => Ok(python_series(py, column)?.unbind()),
         formulars::UserArgument::Literal(value) => scalar_to_python(py, value),
     });
     let arguments = PyTuple::new(py, arguments.collect::<PyResult<Vec<_>>>()?)?;
