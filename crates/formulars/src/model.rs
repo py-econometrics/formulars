@@ -798,7 +798,7 @@ mod tests {
             for (query, role, expected) in [
                 ("y", Role::Dependent, &["y"][..]),
                 ("x", Role::Independent, &["x"]),
-                ("x*z", Role::Independent, &["z", "x:z", "x"]),
+                ("x*z", Role::Independent, &["z", "x", "x:z"]),
                 (
                     "C(g, omit='a')",
                     Role::Independent,
