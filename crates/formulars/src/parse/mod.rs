@@ -1098,14 +1098,14 @@ mod tests {
     #[test]
     fn operators_expand_to_terms() {
         for (source, expected) in [
-            ("y ~ a + b", "y ~ 1 + a + b"),
-            ("y ~ a + b - a", "y ~ 1 + b"),
-            ("y ~ a:b", "y ~ 1 + a:b"),
-            ("y ~ a*b", "y ~ 1 + a + b + a:b"),
-            ("y ~ a/b", "y ~ 1 + a + a:b"),
-            ("y ~ (a + b)/c", "y ~ 1 + a + b + a:b:c"),
-            ("y ~ (a + b + c)^2", "y ~ 1 + a + b + c + a:b + a:c + b:c"),
-            ("y ~ (a + b)**2", "y ~ 1 + a + b + a:b"),
+            ("y ~ a + b", "y ~ a + b"),
+            ("y ~ a + b - a", "y ~ b"),
+            ("y ~ a:b", "y ~ a:b"),
+            ("y ~ a*b", "y ~ a + b + a:b"),
+            ("y ~ a/b", "y ~ a + a:b"),
+            ("y ~ (a + b)/c", "y ~ a + b + a:b:c"),
+            ("y ~ (a + b + c)^2", "y ~ a + b + c + a:b + a:c + b:c"),
+            ("y ~ (a + b)**2", "y ~ a + b + a:b"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1114,22 +1114,22 @@ mod tests {
     #[test]
     fn operators_follow_their_precedence() {
         for (source, expected) in [
-            ("y ~ a + b:c", "y ~ 1 + a + b:c"),
-            ("y ~ a + b*c", "y ~ 1 + a + b + c + b:c"),
-            ("y ~ a*b:c", "y ~ 1 + a + b:c + a:b:c"),
-            ("y ~ a/b:c", "y ~ 1 + a + a:b:c"),
-            ("y ~ a*b/c", "y ~ 1 + a + b + a:b + a:b:c"),
-            ("y ~ a/b*c", "y ~ 1 + a + a:b + c + a:c + a:b:c"),
-            ("y ~ a/b/c", "y ~ 1 + a + a:b + a:b:c"),
-            ("y ~ a*b*c", "y ~ 1 + a + b + a:b + c + a:c + b:c + a:b:c"),
-            ("y ~ a*(b/c)", "y ~ 1 + a + b + b:c + a:b + a:b:c"),
-            ("y ~ (a + b):c", "y ~ 1 + a:c + b:c"),
-            ("y ~ a:(b + c)^2", "y ~ 1 + a:b + a:c + a:b:c"),
-            ("y ~ (a + b):(c + d)^1", "y ~ 1 + a:c + a:d + b:c + b:d"),
-            ("y ~ a + b - a:b - a", "y ~ 1 + b"),
-            ("y ~ a*b + -a:b", "y ~ 1 + a + b"),
-            ("y ~ a + b + -a^2", "y ~ 1 + b"),
-            ("y ~ -1*x", "y ~ 1 + x"),
+            ("y ~ a + b:c", "y ~ a + b:c"),
+            ("y ~ a + b*c", "y ~ a + b + c + b:c"),
+            ("y ~ a*b:c", "y ~ a + b:c + a:b:c"),
+            ("y ~ a/b:c", "y ~ a + a:b:c"),
+            ("y ~ a*b/c", "y ~ a + b + a:b + a:b:c"),
+            ("y ~ a/b*c", "y ~ a + a:b + c + a:c + a:b:c"),
+            ("y ~ a/b/c", "y ~ a + a:b + a:b:c"),
+            ("y ~ a*b*c", "y ~ a + b + a:b + c + a:c + b:c + a:b:c"),
+            ("y ~ a*(b/c)", "y ~ a + b + b:c + a:b + a:b:c"),
+            ("y ~ (a + b):c", "y ~ a:c + b:c"),
+            ("y ~ a:(b + c)^2", "y ~ a:b + a:c + a:b:c"),
+            ("y ~ (a + b):(c + d)^1", "y ~ a:c + a:d + b:c + b:d"),
+            ("y ~ a + b - a:b - a", "y ~ b"),
+            ("y ~ a*b + -a:b", "y ~ a + b"),
+            ("y ~ a + b + -a^2", "y ~ b"),
+            ("y ~ -1*x", "y ~ x"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1137,7 +1137,7 @@ mod tests {
 
     #[test]
     fn powers_stop_at_the_number_of_terms() {
-        assert_eq!(expand("y ~ (a + b)^4294967295"), ["y ~ 1 + a + b + a:b"]);
+        assert_eq!(expand("y ~ (a + b)^4294967295"), ["y ~ a + b + a:b"]);
     }
 
     #[test]
@@ -1151,9 +1151,9 @@ mod tests {
     #[test]
     fn repeated_factors_and_terms_are_dropped() {
         for (source, expected) in [
-            ("y ~ x + x", "y ~ 1 + x"),
-            ("y ~ x:x", "y ~ 1 + x"),
-            ("y ~ a:b + b:a", "y ~ 1 + a:b"),
+            ("y ~ x + x", "y ~ x"),
+            ("y ~ x:x", "y ~ x"),
+            ("y ~ a:b + b:a", "y ~ a:b"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1163,15 +1163,18 @@ mod tests {
     fn zero_and_one_control_the_intercept() {
         for (source, expected) in [
             ("y ~ 1", "y ~ 1"),
+            ("y ~ 1", "y ~ 1"),
+            ("y ~ 1 + x", "y ~ x"),
+            ("y ~ 0", "y ~ -1"),
             ("y ~ 0 + x", "y ~ x - 1"),
             ("y ~ x + 0", "y ~ x - 1"),
-            ("y ~ x - 0", "y ~ 1 + x"),
+            ("y ~ x - 0", "y ~ x"),
             ("y ~ x - 1", "y ~ x - 1"),
             ("y ~ -1 + x", "y ~ x - 1"),
-            ("y ~ x - 1 + 1", "y ~ 1 + x"),
+            ("y ~ x - 1 + 1", "y ~ x"),
             ("y ~ x + 0 + 1 - 1", "y ~ x - 1"),
-            ("y ~ 0 + (1 + x)/z", "y ~ 1 + x + x:z"),
-            ("y ~ 1:x", "y ~ 1 + x"),
+            ("y ~ 0 + (1 + x)/z", "y ~ x + x:z"),
+            ("y ~ 1:x", "y ~ x"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1180,11 +1183,11 @@ mod tests {
     #[test]
     fn subtraction_in_parentheses_is_local() {
         for (source, expected) in [
-            ("y ~ (x - 1)", "y ~ 1 + x"),
+            ("y ~ (x - 1)", "y ~ x"),
             ("y ~ -(x + 1) + z", "y ~ z - 1"),
-            ("y ~ x - (-z)", "y ~ 1 + x"),
-            ("y ~ x - -z", "y ~ 1 + x + z"),
-            ("y ~ --x", "y ~ 1 + x"),
+            ("y ~ x - (-z)", "y ~ x"),
+            ("y ~ x - -z", "y ~ x + z"),
+            ("y ~ --x", "y ~ x"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1193,9 +1196,9 @@ mod tests {
     #[test]
     fn formulas_have_a_response_terms_and_fixed_effects() {
         for (source, expected) in [
-            ("y ~ x", "y ~ 1 + x"),
-            ("y ~ x | f", "y ~ x - 1 | f"),
-            ("x | f", "x - 1 | f"),
+            ("y ~ x", "y ~ x"),
+            ("y ~ x | f", "y ~ x | f"),
+            ("x | f", "x | f"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1207,7 +1210,7 @@ mod tests {
             "y~z+C(x,omit=1)|f[t]",
             " y ~ z +\n C(\tx,\nomit\t=\t1\n) \t| f [ t ] ",
         ] {
-            assert_eq!(expand(source), ["y ~ z + C(x, omit=1) - 1 | f[t]"]);
+            assert_eq!(expand(source), ["y ~ z + C(x, omit=1) | f[t]"]);
         }
     }
 
@@ -1270,7 +1273,7 @@ mod tests {
 
     #[test]
     fn bare_names_have_letters_digits_and_underscores() {
-        let source = "y ~ 1 + größe_2 + 1x + 0x + i + sw + csw0_x + log(2nd)";
+        let source = "y ~ größe_2 + 1x + 0x + i + sw + csw0_x + log(2nd)";
         assert_eq!(expand(source), [source]);
         assert!(parse("y ~ tax.rate").is_err());
     }
@@ -1278,11 +1281,11 @@ mod tests {
     #[test]
     fn quoted_names_have_any_character() {
         for (source, expected) in [
-            ("y ~ `x`", "y ~ 1 + x"),
-            ("y ~ `a/b + c`", "y ~ 1 + `a/b + c`"),
-            ("y ~ ` x `", "y ~ 1 + ` x `"),
-            ("y ~ `a``b`", "y ~ 1 + `a``b`"),
-            ("y ~ ``", "y ~ 1 + ``"),
+            ("y ~ `x`", "y ~ x"),
+            ("y ~ `a/b + c`", "y ~ `a/b + c`"),
+            ("y ~ ` x `", "y ~ ` x `"),
+            ("y ~ `a``b`", "y ~ `a``b`"),
+            ("y ~ ``", "y ~ ``"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1290,7 +1293,7 @@ mod tests {
 
     #[test]
     fn quoted_numbers_are_columns() {
-        let source = "y ~ 1 + `0` + `1` + sub(x, `2`)";
+        let source = "y ~ `0` + `1` + sub(x, `2`)";
         assert_eq!(expand(source), [source]);
     }
 
@@ -1304,7 +1307,7 @@ mod tests {
             ("1e3", "1000.0"),
             ("1E3", "1000.0"),
         ] {
-            let expected = format!("y ~ 1 + pow(x, {expected}) + C(x, omit={expected})");
+            let expected = format!("y ~ pow(x, {expected}) + C(x, omit={expected})");
             let source = format!("y ~ pow(x, {number}) + C(x, omit={number})");
             assert_eq!(expand(&source), [expected]);
         }
@@ -1328,7 +1331,7 @@ mod tests {
             ("False", "False"),
         ] {
             let source = format!("y ~ C(x, omit={value})");
-            assert_eq!(expand(&source), [format!("y ~ 1 + C(x, omit={expected})")]);
+            assert_eq!(expand(&source), [format!("y ~ C(x, omit={expected})")]);
         }
     }
 
@@ -1348,19 +1351,19 @@ mod tests {
             ("a^-2", "pow(a, -2)"),
         ] {
             let source = format!("y ~ log({source})");
-            assert_eq!(expand(&source), [format!("y ~ 1 + log({expected})")]);
+            assert_eq!(expand(&source), [format!("y ~ log({expected})")]);
         }
     }
 
     #[test]
     fn arithmetic_needs_a_marker_outside_of_calls() {
         for (source, expected) in [
-            ("I(y - x) ~ {x*z}:w", "sub(y, x) ~ 1 + mul(x, z):w"),
+            ("I(y - x) ~ {x*z}:w", "sub(y, x) ~ mul(x, z):w"),
             (
                 "y ~ i(f, x + 1) | g[x^2]",
-                "y ~ C(f):add(1, x) - 1 | g[pow(x, 2)]",
+                "y ~ C(f):add(1, x) | g[pow(x, 2)]",
             ),
-            ("y ~ I(x)", "y ~ 1 + x"),
+            ("y ~ I(x)", "y ~ x"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1383,7 +1386,7 @@ mod tests {
             ("I(c*(b*a))", "mul(a, b, c)"),
         ] {
             let source = format!("y ~ {source} + {expected}");
-            assert_eq!(expand(&source), [format!("y ~ 1 + {expected}")]);
+            assert_eq!(expand(&source), [format!("y ~ {expected}")]);
         }
     }
 
@@ -1405,7 +1408,7 @@ mod tests {
             // Merging the calls would hide that one argument is missing
             "add(add(x), z)",
         ] {
-            let source = format!("y ~ 1 + {call}");
+            let source = format!("y ~ {call}");
             assert_eq!(expand(&source), [source]);
         }
     }
@@ -1440,7 +1443,7 @@ mod tests {
             ("poly(x, 2, raw=true)", "poly(x, degree=2, raw=True)"),
         ] {
             let source = format!("y ~ {source}");
-            assert_eq!(expand(&source), [format!("y ~ 1 + {expected}")]);
+            assert_eq!(expand(&source), [format!("y ~ {expected}")]);
         }
     }
 
@@ -1466,7 +1469,7 @@ mod tests {
             "ref='a'",
             "bin={'bc': ['b', 'c'], 'a': 'd'}, omit='bc'",
         ] {
-            let source = format!("y ~ 1 + C(x, {parameters})");
+            let source = format!("y ~ C(x, {parameters})");
             assert_eq!(expand(&source), [source]);
         }
     }
@@ -1478,7 +1481,7 @@ mod tests {
             ("C(x, omit=[], keep='a')", "C(x, keep='a')"),
         ] {
             let source = format!("y ~ {source}");
-            assert_eq!(expand(&source), [format!("y ~ 1 + {expected}")]);
+            assert_eq!(expand(&source), [format!("y ~ {expected}")]);
         }
     }
 
@@ -1533,7 +1536,7 @@ mod tests {
             ("sw(i(f, x), z)", "C(f):x"),
         ] {
             let source = format!("y ~ {source}");
-            assert_eq!(expand(&source)[0], format!("y ~ 1 + {expected}"));
+            assert_eq!(expand(&source)[0], format!("y ~ {expected}"));
         }
     }
 
@@ -1555,38 +1558,19 @@ mod tests {
     #[test]
     fn stepwise_calls_expand_to_several_formulas() {
         for (source, expected) in [
-            ("sw(x, z)", &["1 + x", "1 + z"][..]),
-            ("sw0(x, z)", &["1", "1 + x", "1 + z"]),
-            ("csw(x, z)", &["1 + x", "1 + x + z"]),
-            ("csw0(x, z)", &["1", "1 + x", "1 + x + z"]),
+            ("sw(x, z)", &["x", "z"][..]),
+            ("sw0(x, z)", &["1", "x", "z"]),
+            ("csw(x, z)", &["x", "x + z"]),
+            ("csw0(x, z)", &["1", "x", "x + z"]),
             (
                 "mvsw(a, b, c)",
-                &[
-                    "1",
-                    "1 + a",
-                    "1 + b",
-                    "1 + c",
-                    "1 + a + b",
-                    "1 + a + c",
-                    "1 + b + c",
-                    "1 + a + b + c",
-                ],
+                &["1", "a", "b", "c", "a + b", "a + c", "b + c", "a + b + c"],
             ),
-            (
-                "mvsw(sw(a, b), c)",
-                &["1", "1 + a", "1 + b", "1 + c", "1 + a + c", "1 + b + c"],
-            ),
-            ("sw(a, sw0(b))", &["1 + a", "1", "1 + b"]),
+            ("mvsw(sw(a, b), c)", &["1", "a", "b", "c", "a + c", "b + c"]),
+            ("sw(a, sw0(b))", &["a", "1", "b"]),
             (
                 "csw(sw(a, b), sw(c, d))",
-                &[
-                    "1 + a",
-                    "1 + b",
-                    "1 + a + c",
-                    "1 + a + d",
-                    "1 + b + c",
-                    "1 + b + d",
-                ],
+                &["a", "b", "a + c", "a + d", "b + c", "b + d"],
             ),
         ] {
             let expected: Vec<_> = expected
@@ -1600,14 +1584,14 @@ mod tests {
     #[test]
     fn operators_apply_to_every_stepwise_alternative() {
         for (source, expected) in [
-            ("a + sw(x, z)", ["1 + a + x", "1 + a + z"]),
-            ("x + z - sw(x, z)", ["1 + z", "1 + x"]),
-            ("a:sw(x, z)", ["1 + a:x", "1 + a:z"]),
-            ("sw(x, z)*a", ["1 + x + a + a:x", "1 + z + a + a:z"]),
-            ("sw(x, z)/a", ["1 + x + a:x", "1 + z + a:z"]),
-            ("sw(x, z + a)^2", ["1 + x", "1 + z + a + a:z"]),
-            ("sw0(x):a", ["1", "1 + a:x"]),
-            ("sw0(x)/a", ["1", "1 + x + a:x"]),
+            ("a + sw(x, z)", ["a + x", "a + z"]),
+            ("x + z - sw(x, z)", ["z", "x"]),
+            ("a:sw(x, z)", ["a:x", "a:z"]),
+            ("sw(x, z)*a", ["x + a + a:x", "z + a + a:z"]),
+            ("sw(x, z)/a", ["x + a:x", "z + a:z"]),
+            ("sw(x, z + a)^2", ["x", "z + a + a:z"]),
+            ("sw0(x):a", ["1", "a:x"]),
+            ("sw0(x)/a", ["1", "x + a:x"]),
         ] {
             let expected = expected.map(|right| format!("y ~ {right}"));
             assert_eq!(expand(&format!("y ~ {source}")), expected);
@@ -1619,7 +1603,7 @@ mod tests {
         for (source, expected) in [
             ("y ~ x - 1 + sw0(z)", ["y ~ x - 1", "y ~ x + z - 1"]),
             ("y ~ sw0(x) - 1", ["y ~ -1", "y ~ x - 1"]),
-            ("y ~ sw(x - 1, z)", ["y ~ 1 + x", "y ~ 1 + z"]),
+            ("y ~ sw(x - 1, z)", ["y ~ x", "y ~ z"]),
         ] {
             assert_eq!(expand(source), expected, "{source}");
         }
@@ -1630,14 +1614,14 @@ mod tests {
         assert_eq!(
             expand("sw(y, w) ~ sw(x, z) | sw0(f)"),
             [
-                "y ~ 1 + x",
-                "y ~ x - 1 | f",
-                "y ~ 1 + z",
-                "y ~ z - 1 | f",
-                "w ~ 1 + x",
-                "w ~ x - 1 | f",
-                "w ~ 1 + z",
-                "w ~ z - 1 | f",
+                "y ~ x",
+                "y ~ x | f",
+                "y ~ z",
+                "y ~ z | f",
+                "w ~ x",
+                "w ~ x | f",
+                "w ~ z",
+                "w ~ z | f",
             ]
         );
     }
@@ -1682,7 +1666,7 @@ mod tests {
             ("f:g + g:f", "f:g"),
         ] {
             let source = format!("y ~ x | {source}");
-            assert_eq!(expand(&source), [format!("y ~ x - 1 | {expected}")]);
+            assert_eq!(expand(&source), [format!("y ~ x | {expected}")]);
         }
     }
 
@@ -1734,12 +1718,15 @@ mod tests {
     }
 
     #[test]
-    fn only_group_intercepts_replace_the_intercept() {
+    fn fixed_effects_do_not_change_the_intercept() {
         for (source, expected) in [
-            ("y ~ x | f[t]", "y ~ x - 1 | f[t]"),
-            ("y ~ x + 1 | f", "y ~ x - 1 | f"),
-            ("y ~ x | f[[t]]", "y ~ 1 + x | f[[t]]"),
-            ("y ~ x | f[[t]] + g", "y ~ x - 1 | f[[t]] + g"),
+            ("y ~ x | f", "y ~ x | f"),
+            ("y ~ 1 + x | f", "y ~ x | f"),
+            ("y ~ x - 1 | f", "y ~ x - 1 | f"),
+            ("y ~ 1 | f", "y ~ 1 | f"),
+            ("y ~ 0 | f", "y ~ -1 | f"),
+            ("y ~ x | f[[t]]", "y ~ x | f[[t]]"),
+            ("y ~ x - 1 | f[[t]]", "y ~ x - 1 | f[[t]]"),
         ] {
             assert_eq!(expand(source), [expected], "{source}");
         }
@@ -1763,10 +1750,7 @@ mod tests {
 
     #[test]
     fn child_formulas_stay_in_their_place() {
-        for source in [
-            "y ~ 1 + x + [a ~ 1 + z + [b ~ 1 + w]] + [c ~ v - 1 | f]",
-            "y + [a ~ 1 + z] ~ 1 + x",
-        ] {
+        for source in ["y ~ x + [a ~ z + [b ~ w]] + [c ~ v | f]", "y + [a ~ z] ~ x"] {
             assert_eq!(expand(source), [source]);
         }
     }
@@ -1776,7 +1760,7 @@ mod tests {
         for (source, expected) in [
             ("y ~ x - 1 + [a ~ z]", "y ~ x - 1 + [a ~ 1 + z]"),
             ("y ~ x + [a ~ z - 1]", "y ~ 1 + x + [a ~ z - 1]"),
-            ("y ~ x + [a ~ z] | f", "y ~ x - 1 + [a ~ 1 + z] | f"),
+            ("y ~ x + [a ~ z] | f", "y ~ 1 + x + [a ~ 1 + z] | f"),
         ] {
             assert_eq!(parse(source).unwrap(), parse(expected).unwrap(), "{source}");
         }
@@ -1886,9 +1870,9 @@ mod tests {
             "f(x, a=[1, 2], b=['a', 'b'])",
             "f(x, k={\"it's\": ['a', 'b'], 'c': 1})",
         ] {
-            let formulas = parse_many([format!("y ~ 1 + {call}").as_str()], &transforms).unwrap();
+            let formulas = parse_many([format!("y ~ {call}").as_str()], &transforms).unwrap();
             let displayed = formulas.iter().next().unwrap().to_string();
-            assert_eq!(displayed, format!("y ~ 1 + {call}"));
+            assert_eq!(displayed, format!("y ~ {call}"));
             let parsed = parse_many([displayed.as_str()], &transforms).unwrap();
             assert_eq!(parsed, formulas);
         }

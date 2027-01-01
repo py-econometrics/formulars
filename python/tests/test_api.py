@@ -30,9 +30,9 @@ def names(factors: tuple[formulars.Factor, ...]) -> list[str | None]:
 @pytest.mark.parametrize(
     ("formulas", "expected"),
     [
-        ("y ~ x", ["y ~ 1 + x"]),
-        (["y ~ x", "y ~ z"], ["y ~ 1 + x", "y ~ 1 + z"]),
-        (("y ~ x", "y ~ z"), ["y ~ 1 + x", "y ~ 1 + z"]),
+        ("y ~ x", ["y ~ x"]),
+        (["y ~ x", "y ~ z"], ["y ~ x", "y ~ z"]),
+        (("y ~ x", "y ~ z"), ["y ~ x", "y ~ z"]),
         ([], []),
     ],
 )
@@ -75,9 +75,9 @@ def test_formulas_support_lookup_by_position_and_source(data):
     models = formulas.fit(data)
     assert len(formulas) == len(models) == 2
     for key in (1, -1, " y~z "):
-        assert str(formulas[key]) == models[key].formula == "y ~ 1 + z"
+        assert str(formulas[key]) == models[key].formula == "y ~ z"
     for key in (0, -2):
-        assert str(formulas[key]) == models[key].formula == "y ~ 1 + x"
+        assert str(formulas[key]) == models[key].formula == "y ~ x"
 
 
 @pytest.mark.parametrize(
