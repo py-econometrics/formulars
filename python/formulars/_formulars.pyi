@@ -1,7 +1,8 @@
 """Type declarations for the native extension."""
 
-from collections.abc import Iterator, Mapping, Sequence
-from typing import ClassVar, Self, TypeAlias
+from collections.abc import Iterable, Iterator, Sequence
+from datetime import date, time, timedelta
+from typing import Any, ClassVar, Self, SupportsFloat, TypeAlias
 
 import polars
 
@@ -22,7 +23,7 @@ class Formula:
     def __new__(
         cls,
         formula: str,
-        transforms: Mapping[str, UserTransform] | None = None,
+        transforms: dict[str, UserTransform] | None = None,
     ) -> Self: ...
     def fit(
         self, data: polars.DataFrame, *, full_rank: bool = True
@@ -37,7 +38,7 @@ class Formulas:
     def __new__(
         cls,
         formulas: Sequence[str],
-        transforms: Mapping[str, UserTransform] | None = None,
+        transforms: dict[str, UserTransform] | None = None,
     ) -> Self: ...
     def __len__(self) -> int: ...
     def __getitem__(self, index: int | str) -> Formula: ...
@@ -143,8 +144,23 @@ class TransformCall:
     @property
     def state(self) -> TransformState | None: ...
 
+# `SupportsFloat` and `Iterable` include the numbers and arrays of NumPy
+StateValue: TypeAlias = (
+    SupportsFloat
+    | str
+    | date
+    | time
+    | timedelta
+    | Iterable[Any]
+    | polars.Series
+    | polars.DataFrame
+    | None
+)
+
 class TransformState:
-    def __getitem__(self, name: str) -> ScalarValue | polars.DataFrame | None: ...
+    def __new__(cls, **values: StateValue) -> Self: ...
+    def keys(self) -> tuple[str, ...]: ...
+    def __getitem__(self, name: str) -> Any: ...
     def __iter__(self) -> Iterator[str]: ...
     def __len__(self) -> int: ...
 

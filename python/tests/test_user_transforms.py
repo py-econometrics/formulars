@@ -1,3 +1,4 @@
+import datetime
 import pickle
 
 import polars
@@ -5,6 +6,7 @@ import pytest
 from polars.testing import assert_frame_equal
 
 import formulars
+from formulars import StatefulTransform, TransformState
 
 
 @pytest.fixture
@@ -54,7 +56,11 @@ def test_functions_cannot_change_the_data(data):
 @pytest.mark.parametrize(
     ("transforms", "exception", "message"),
     [
-        ({"f": 2}, TypeError, "expected a function, received int"),
+        (
+            {"f": 2},
+            TypeError,
+            "expected a function or a StatefulTransform as `f`, received int",
+        ),
         ({"log": abs}, ValueError, "`log` is built in"),
     ],
 )
@@ -89,3 +95,72 @@ def test_formulas_with_functions_can_be_pickled(data):
     loaded = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(models.fitted))))
     for restored in (refitted, single, loaded.transform(data)[0]):
         assert_frame_equal(restored.design(), models[0].design())
+
+
+def test_states_are_reused_on_new_data(data):
+    def fit(x, *, p):
+        return TransformState(lower_bound=x.quantile(p), upper_bound=x.quantile(1 - p))
+
+    def transform(state, x):
+        return x.clip(**state)
+
+    winsorize = StatefulTransform(fit=fit, transform=transform)
+    formulas = formulars.parse("y ~ f(x, p=0) - 1", transforms={"f": winsorize})
+    new = polars.DataFrame({"y": [0.0, 0.0], "x": [-100.0, 100.0]})
+    design = formulas.fit(data).transform(new)[0].design()
+    assert design.rows() == [(0.0, 1.0), (0.0, 5.0)]
+
+
+def test_states_hold_values_and_frames():
+    values = {
+        "missing": None,
+        "flag": True,
+        "count": 3,
+        "text": "a",
+        "date": datetime.date(2020, 1, 2),
+        "time": datetime.datetime(2020, 1, 2, 3),
+    }
+    table = polars.DataFrame({"key": ["a"], "value": [1.0]})
+    state = TransformState(**values, table=table, knots=table["value"])
+    assert state == TransformState(**state)
+    received = dict(state)
+    assert_frame_equal(received.pop("table"), table)
+    assert received.pop("knots").to_list() == [1.0]
+    assert received == values
+
+
+def test_states_cannot_hold_other_objects():
+    with pytest.raises(TypeError, match="Series or DataFrame, received object"):
+        TransformState(value=object())  # ty: ignore[invalid-argument-type]
+
+
+def test_fit_must_return_a_state(data):
+    def return_dict(x):
+        return {}
+
+    transform = StatefulTransform(fit=return_dict, transform=lambda state, x: x)
+    formulas = formulars.parse("y ~ f(x)", transforms={"f": transform})
+    with pytest.raises(TypeError, match="expected a TransformState, received dict"):
+        formulas.fit(data)
+
+
+def test_methods_are_rejected():
+    class Center:
+        def fit(self, x):
+            self.mean = x.mean()
+            return TransformState()
+
+        def transform(self, state, x):
+            return x - self.mean
+
+    center = Center()
+    with pytest.raises(TypeError, match="must be functions, received a method"):
+        StatefulTransform(fit=center.fit, transform=center.transform)
+
+
+@pytest.mark.parametrize(
+    "transform", [lambda state, z, x: x, lambda state, x, z, p=1: x]
+)
+def test_transform_must_take_the_columns_of_fit(transform):
+    with pytest.raises(TypeError, match=r"the columns of `fit` \(x, z\), received"):
+        StatefulTransform(fit=lambda x, z, p=1: TransformState(), transform=transform)
