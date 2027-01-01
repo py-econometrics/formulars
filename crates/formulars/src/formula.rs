@@ -911,7 +911,7 @@ impl Expression {
             .join(" + ")
     }
 
-    /// Whether the only term reads a column, unlike the constants `1` and `I(2)`
+    /// Whether the only term reads a column, unlike the constants `1` and `log(2)`
     pub(crate) fn is_one_regressor(&self) -> bool {
         matches!(self.terms.as_slice(), [term] if !input_names(&[term]).is_empty())
     }

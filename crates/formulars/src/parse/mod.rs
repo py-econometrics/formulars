@@ -1314,8 +1314,7 @@ mod tests {
         }
         for source in [
             "", "1", "0", "1 + x", "x + z", "x - z", "x - 1", "0 + x", "x + x", "-x", "x^2", "x*z",
-            "x - x", "y ~ x", "x | f", "sw(x, z)", "[a ~ z]", "log(x", "x z", "I(1)", "I(1.5)",
-            "log(2)",
+            "x - x", "y ~ x", "x | f", "sw(x, z)", "[a ~ z]", "log(x", "x z", "I(2*3)", "log(2)",
         ] {
             assert!(parse_term(source).is_err(), "{source}");
         }
