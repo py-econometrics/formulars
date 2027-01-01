@@ -825,12 +825,15 @@ mod tests {
         let data = df!("x" => ["a", "b", "c"]).unwrap();
         let model = fit("C(x, bin={'a': ['a', 'b']}, omit='a')", &data).unwrap();
         assert_eq!(levels(&model), ["c"]);
-        // A number names a level, never a bin
         let [_, enumeration] = native_dtypes(["0", "1", "2"]);
         let numbers = Column::new("x".into(), ["0", "1", "2"]);
         let data = numbers.cast(&enumeration).unwrap().into_frame();
+        // `omit=1` means the level '1', not the bin '1'
         let error = fit("C(x, bin={'1': [0, 1]}, omit=1)", &data).unwrap_err();
         assert!(error.to_string().contains("merged into bin '1'"), "{error}");
+        // `omit='1'` names the bin
+        let model = fit("C(x, bin={'1': [0, 1]}, omit='1')", &data).unwrap();
+        assert_eq!(levels(&model), ["2"]);
     }
 
     #[test]
