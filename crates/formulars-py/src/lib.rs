@@ -73,15 +73,13 @@ impl formulars::StatefulTransform for PythonTransform {
     fn transform(
         &self,
         state: &formulars::TransformState,
-        call: &formulars::UserCall,
+        columns: &[Column],
     ) -> Result<formulars::Components<Column>, formulars::UserError> {
         Python::attach(|py| {
             let inner = state.clone();
             let mut arguments = vec![TransformState { inner }.into_bound_py_any(py)?];
-            for argument in &call.arguments {
-                if let formulars::UserArgument::Input(column) = argument {
-                    arguments.push(python_series(py, column)?);
-                }
+            for column in columns {
+                arguments.push(python_series(py, column)?);
             }
             let arguments = PyTuple::new(py, arguments)?;
             let output = self.object.bind(py).call_method1("transform", arguments)?;
