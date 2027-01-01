@@ -1,19 +1,33 @@
-use crate::parse::{is_identifier_character, parse_scalar};
+use crate::parse::{Input, is_identifier, parse_scalar};
 use crate::transform::ParameterValue;
+use crate::transform::user::UserTransforms;
 use polars::polars_compute::decimal::DecimalFmtBuffer;
 use polars::prelude::{AnyValue, PlSmallStr, Scalar};
 use winnow::Parser;
 
 pub(crate) fn render_column_name(name: &str) -> String {
-    let can_be_bare = !name.is_empty()
-        && name.chars().all(is_identifier_character)
-        && parse_scalar.parse(name).is_err();
+    let can_be_bare = is_identifier(name)
+        && parse_scalar
+            .parse(Input {
+                input: name,
+                state: UserTransforms::default(),
+            })
+            .is_err();
 
     if can_be_bare {
         name.to_owned()
     } else {
-        format!("`{}`", name.replace('`', "``"))
+        in_backticks(name)
     }
+}
+
+/// Renders the label of an output column. In backticks, since it can contain any character
+pub(crate) fn render_label(label: &Scalar) -> String {
+    in_backticks(&render_scalar(label))
+}
+
+fn in_backticks(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
 }
 
 pub(crate) fn render_call<'a>(

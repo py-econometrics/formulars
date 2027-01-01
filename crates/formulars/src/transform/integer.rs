@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IntegerEncodingDefinition;
 
+impl IntegerEncodingDefinition {
+    pub(crate) const NAME: &str = "F";
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct IntegerEncodingState {
     fields: Vec<Field>,
@@ -28,7 +32,7 @@ impl TransformDefinition for IntegerEncodingDefinition {
     }
 
     fn name(&self) -> &str {
-        "F"
+        Self::NAME
     }
 
     /// The names of the distinct arguments, joined by `:`

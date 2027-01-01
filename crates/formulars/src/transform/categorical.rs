@@ -2,7 +2,7 @@ use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey, Components};
-use crate::render::{render_literal, render_scalar};
+use crate::render::{render_label, render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
@@ -342,7 +342,7 @@ impl TransformDefinition for CategoricalDefinition {
     }
 
     fn render_label(&self, label: &Scalar) -> String {
-        format!("`{}`", render_scalar(label).replace('`', "``"))
+        render_label(label)
     }
 }
 

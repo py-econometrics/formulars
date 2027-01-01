@@ -46,9 +46,12 @@ fn parse(formulas: &str) -> PyResult<Formulas> {
 
 #[pyfunction]
 fn parse_many(formulas: Vec<String>) -> PyResult<Formulas> {
-    formulars::parse_many(formulas.iter().map(String::as_str))
-        .map(|inner| Formulas { inner })
-        .map_err(syntax_error)
+    formulars::parse_many(
+        formulas.iter().map(String::as_str),
+        &formulars::UserTransforms::default(),
+    )
+    .map(|inner| Formulas { inner })
+    .map_err(syntax_error)
 }
 
 #[pyclass(frozen, module = "formulars")]

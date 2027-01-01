@@ -1,8 +1,9 @@
 use crate::fit::{Definition, Fit, Mode};
 use crate::model::{BuiltFormulas, FittedFormula, ModelError};
-use crate::parse::{FORMULA_SEPARATOR, PIPE_SEPARATOR, ParseResult};
+use crate::parse::{FORMULA_SEPARATOR, Input, PIPE_SEPARATOR, ParseResult};
 use crate::render::{render_column_name, render_literal};
 use crate::selection::ColumnSelection;
+use crate::transform::user::UserTransforms;
 use crate::transform::{
     ArgumentCount, CategoricalDefinition, CategoricalState, FactorData, GroupedTransform,
     IntegerEncodingDefinition, InteractionDefinition, ParameterValue, Transform, TransformError,
@@ -17,7 +18,6 @@ use polars_arrow::bitmap::Bitmap;
 use polars_arrow::compute::utils::combine_validities_and;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Display;
 use std::sync::{Arc, Mutex};
 use winnow::Parser;
 use winnow::combinator::fail;
@@ -344,8 +344,7 @@ impl Factor {
                 transform,
                 arguments,
             } => {
-                matches!(transform, Transform::Expression(_))
-                    && arguments.iter().all(|argument| argument.is_stateless())
+                transform.is_stateless() && arguments.iter().all(|argument| argument.is_stateless())
             }
         }
     }
@@ -1162,7 +1161,10 @@ pub(crate) fn parse_one(source: &str) -> ParseResult<'_, Formula> {
         .context(StrContext::Expected(StrContextValue::Description(
             "exactly one formula",
         )))
-        .parse(source)
+        .parse(Input {
+            input: source,
+            state: UserTransforms::default(),
+        })
 }
 
 impl FromIterator<Formula> for Formulas {
@@ -1196,13 +1198,13 @@ pub enum ValidationError {
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ComponentKey {
     Scalar(Scalar),
     Tuple(Vec<ComponentKey>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Components<T> {
     /// One column, e.g., `log(x)`
     Single(T),
@@ -1612,8 +1614,14 @@ pub(crate) fn restore_factors(
     Ok(restored)
 }
 
-fn call_result<T>(factor: &Factor, result: Result<T, impl Display>) -> Result<T, ModelError> {
-    result.map_err(|error| ModelError::TransformCall(format!("{}: {error}", factor.render())))
+fn call_result<T>(
+    factor: &Factor,
+    result: Result<T, impl Into<TransformError>>,
+) -> Result<T, ModelError> {
+    result.map_err(|error| ModelError::TransformCall {
+        call: factor.render(),
+        error: error.into(),
+    })
 }
 
 fn schedule_factors(terms: &[&Term]) -> Vec<Arc<Factor>> {
@@ -1656,21 +1664,6 @@ pub(crate) fn evaluate_terms(
     mode: Mode,
 ) -> Result<BuiltFactors, ModelError> {
     let scheduled = schedule_factors(terms);
-    if mode == Mode::Fit {
-        // Lowering encodes each bare variable of a term whose column is a string, categorical, enum
-        // or Boolean as `C`, so the remaining ones must be numeric. Transforming needs no check,
-        // since a fitted variable rejects any dtype other than the one it was fitted with
-        for factor in terms.iter().flat_map(|term| term.factors()) {
-            if let FactorKind::Variable(variable) = &factor.kind {
-                let name = variable.definition().name();
-                let column = data.column(name).map_err(TransformError::from)?;
-                validate_numeric_field(&Field::new(
-                    render_column_name(name).into(),
-                    column.dtype().clone(),
-                ))?;
-            }
-        }
-    }
     let must_be_finite = scheduled
         .iter()
         .filter_map(|factor| factor.call())
@@ -1694,6 +1687,12 @@ pub(crate) fn evaluate_terms(
                 factor.output.nullify_rows(&rows);
             }
             valid = &valid & &rows;
+        }
+    }
+    // Plain columns of labels are already encoded, and other factors need an explicit `C`
+    for factor in terms.iter().flat_map(|term| term.factors()) {
+        for column in lookup_factor(&factors, factor).values() {
+            validate_numeric_field(&column.field())?;
         }
     }
     Ok(BuiltFactors { factors, valid })
@@ -2276,7 +2275,7 @@ mod tests {
             ["y ~ x + C(g):x", "y ~ C(g):x"],
             ["y ~ C(g)", "y ~ C(g) - 1"],
         ] {
-            let together = crate::parse_many(sources).unwrap();
+            let together = crate::parse_many(sources, &UserTransforms::default()).unwrap();
             let together = together.fit(&data, ColumnSelection::FullRank).unwrap();
             for (model, source) in together.iter().zip(sources) {
                 let alone = crate::parse(source).unwrap();
