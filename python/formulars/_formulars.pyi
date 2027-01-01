@@ -1,9 +1,11 @@
 """Type declarations for the native extension."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from typing import ClassVar, Self, TypeAlias
 
 import polars
+
+from . import UserTransform
 
 ParameterValue: TypeAlias = (
     bool
@@ -17,6 +19,14 @@ ScalarValue: TypeAlias = bool | int | float | str | bytes | polars.Series
 ComponentKey: TypeAlias = ScalarValue | tuple[ComponentKey, ...]
 
 class Formula:
+    def __new__(
+        cls,
+        formula: str,
+        transforms: Mapping[str, UserTransform] | None = None,
+    ) -> Self: ...
+    def fit(
+        self, data: polars.DataFrame, *, full_rank: bool = True
+    ) -> BuiltFormula: ...
     def terms(self, role: Role) -> tuple[Term, ...]: ...
     def children(self, role: Role) -> Formulas: ...
     @property
@@ -27,7 +37,7 @@ class Formulas:
     def __new__(
         cls,
         formulas: Sequence[str],
-        transforms: dict[str, Callable[..., polars.Series | polars.DataFrame]],
+        transforms: Mapping[str, UserTransform] | None = None,
     ) -> Self: ...
     def __len__(self) -> int: ...
     def __getitem__(self, index: int | str) -> Formula: ...

@@ -83,8 +83,9 @@ def test_functions_must_return_polars_data(data):
 def test_formulas_with_functions_can_be_pickled(data):
     formulas = formulars.parse("y ~ powers(x)", transforms={"powers": powers})
     models = formulas.fit(data)
-    refitted = pickle.loads(pickle.dumps(formulas)).fit(data)
+    refitted = pickle.loads(pickle.dumps(formulas)).fit(data)[0]
+    single = pickle.loads(pickle.dumps(formulas[0])).fit(data)
     # Twice, since a loaded formula must still know its functions
     loaded = pickle.loads(pickle.dumps(pickle.loads(pickle.dumps(models.fitted))))
-    for restored in (refitted, loaded.transform(data)):
-        assert_frame_equal(restored[0].design(), models[0].design())
+    for restored in (refitted, single, loaded.transform(data)[0]):
+        assert_frame_equal(restored.design(), models[0].design())

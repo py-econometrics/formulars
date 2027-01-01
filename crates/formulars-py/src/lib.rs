@@ -83,7 +83,6 @@ fn python_output(output: Bound<'_, PyAny>) -> PyResult<formulars::Components<Col
     type_error("a Series or DataFrame", &output)
 }
 
-/// Transforms by name, as passed from Python
 type PythonTransforms = BTreeMap<String, PythonTransform>;
 
 fn user_transforms(transforms: PythonTransforms) -> PyResult<formulars::UserTransforms> {
@@ -137,10 +136,31 @@ impl Formula {
 
 #[pymethods]
 impl Formula {
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<(Bound<'py, PyAny>, (Formulas, usize))> {
+    #[new]
+    #[pyo3(signature = (formula, transforms = None))]
+    fn new(formula: &str, transforms: Option<PythonTransforms>) -> PyResult<Self> {
+        let transforms = user_transforms(transforms.unwrap_or_default())?;
+        formulars::parse_one(formula, &transforms)
+            .map(|inner| Self { inner })
+            .map_err(syntax_error)
+    }
+
+    /// The arguments of `new` for loading a pickle, see
+    /// <https://docs.python.org/3/library/pickle.html#object.__getnewargs__>
+    fn __getnewargs__(&self, py: Python<'_>) -> (String, PythonTransforms) {
+        (self.inner.to_string(), python_transforms(py, [&self.inner]))
+    }
+
+    #[pyo3(signature = (data, *, full_rank = true))]
+    fn fit(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+        full_rank: bool,
+    ) -> PyResult<BuiltFormula> {
         let inner = std::iter::once(self.inner.clone()).collect();
-        let getitem = py.import("operator")?.getattr("getitem")?;
-        Ok((getitem, (Formulas { inner }, 0)))
+        let models = Formulas { inner }.fit(py, data, full_rank)?;
+        models.__getitem__(FormulaKey::Index(0))
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -181,17 +201,17 @@ struct Formulas {
 #[pymethods]
 impl Formulas {
     #[new]
-    fn new(formulas: Vec<String>, transforms: PythonTransforms) -> PyResult<Self> {
-        let transforms = user_transforms(transforms)?;
+    #[pyo3(signature = (formulas, transforms = None))]
+    fn new(formulas: Vec<String>, transforms: Option<PythonTransforms>) -> PyResult<Self> {
+        let transforms = user_transforms(transforms.unwrap_or_default())?;
         formulars::parse_many(formulas.iter().map(String::as_str), &transforms)
             .map(|inner| Self { inner })
             .map_err(syntax_error)
     }
 
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-        let sources: Vec<String> = self.inner.iter().map(ToString::to_string).collect();
-        let transforms = python_transforms(py, self.inner.iter());
-        (py.get_type::<Self>(), (sources, transforms)).into_pyobject(py)
+    fn __getnewargs__(&self, py: Python<'_>) -> (Vec<String>, PythonTransforms) {
+        let sources = self.inner.iter().map(ToString::to_string).collect();
+        (sources, python_transforms(py, self.inner.iter()))
     }
 
     fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
@@ -255,15 +275,16 @@ impl FittedFormulas {
             .map_err(value_error)
     }
 
-    fn __reduce__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+    fn __getnewargs__<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyBytes>, PythonTransforms)> {
         let saved = self
             .inner
             .save()
             .map_err(|error| PyTypeError::new_err(error.to_string()))?;
         let formulas = self.inner.iter().map(formulars::FittedFormula::formula);
-        let transforms = python_transforms(py, formulas);
-        let saved = PyBytes::new(py, &saved);
-        (py.get_type::<Self>(), (saved, transforms)).into_pyobject(py)
+        Ok((PyBytes::new(py, &saved), python_transforms(py, formulas)))
     }
 
     fn __copy__(slf: Py<Self>) -> Py<Self> {
