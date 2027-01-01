@@ -1,9 +1,7 @@
 use super::input::{PreparedInput, output_column_name};
 use super::{ArgumentCount, TransformDefinition, TransformError};
 use polars::error::PolarsError;
-use polars::prelude::{
-    ChunkApply, DataFrame, DataType, Expr, Field, IntoColumn, IntoLazy, col, lit,
-};
+use polars::prelude::{ChunkApply, DataFrame, DataType, Expr, IntoColumn, IntoLazy, col, lit};
 
 #[derive(Clone, Copy, Debug)]
 enum ExpressionBuilder {
