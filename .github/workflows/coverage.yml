@@ -98,8 +98,10 @@ jobs:
             | "## Function coverage comparison\n",
               "Base: \($base.covered)/\($base.count) functions covered.",
               "PR: \($pr.covered)/\($pr.count) functions covered.\n",
-              # Compare counts directly to avoid rounding percentages.
+              # Compare counts directly to avoid rounding percentages. Removing a covered
+              # function lowers the percentage, so also pass without additional uncovered functions.
               (if $pr.covered * $base.count >= $base.covered * $pr.count
+                  or $pr.count - $pr.covered <= $base.count - $base.covered
                then "Function coverage check passed."
                else "Function coverage decreased.", false end)
           ' target/llvm-cov/base.json target/llvm-cov/candidate.json \
