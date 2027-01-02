@@ -975,6 +975,33 @@ impl Formula {
             .filter_map(Term::as_fixed_effect)
     }
 
+    /// The first stages of a model with instruments, `y ~ x + [endogenous ~ instruments]`
+    ///
+    /// Each endogenous variable is regressed on all exogenous terms: first the regressors
+    /// outside of the blocks, then the instruments of every block, and the fixed effects.
+    /// Only the intercept of the outer formula counts, not those of the blocks.
+    pub fn first_stages(&self) -> Formulas {
+        let blocks = self.children(Role::Independent);
+        let mut exogenous = Expression::from_iter(self.terms(Role::Independent).iter().cloned());
+        let mut fixed_effects = self.expressions[&Role::FixedEffect].clone();
+        for block in blocks {
+            let instruments = block.expressions[&Role::Independent].clone();
+            exogenous = exogenous.add(instruments.subtract(Term::intercept()));
+            fixed_effects = fixed_effects.add(block.expressions[&Role::FixedEffect].clone());
+        }
+
+        let endogenous = blocks.iter().flat_map(|block| block.terms(Role::Dependent));
+        endogenous
+            .map(|term| Formula {
+                expressions: BTreeMap::from([
+                    (Role::Dependent, term.clone().into()),
+                    (Role::Independent, exogenous.clone()),
+                    (Role::FixedEffect, fixed_effects.clone()),
+                ]),
+            })
+            .collect()
+    }
+
     pub(crate) fn validate(&self) -> Result<(), ValidationError> {
         self.expressions
             .iter()
@@ -1949,6 +1976,57 @@ mod tests {
         let parent = formula("y ~ x + [x ~ z]");
         assert_eq!(parent.children(Role::Independent), [formula("x ~ z")]);
         assert!(parent.children(Role::Dependent).is_empty());
+    }
+
+    #[test]
+    fn first_stages_regress_endogenous_variables_on_all_exogenous_terms() {
+        for (source, expected) in [
+            ("y ~ x", &[][..]),
+            ("[a ~ z] ~ x", &[]),
+            ("y ~ [a ~ z]", &["a ~ z"]),
+            // The outer formula sets the intercept
+            ("y ~ x + [a ~ z - 1]", &["a ~ x + z"]),
+            ("y ~ x - 1 + [a ~ z]", &["a ~ x + z - 1"]),
+            ("y ~ x + [a ~ z] | f", &["a ~ x + z | f"]),
+            ("y ~ x + [a ~ z] | f[[w]]", &["a ~ x + z | f[[w]]"]),
+            // Regressors come before instruments, and shared terms occur once
+            ("y ~ x + [a ~ z + x]", &["a ~ x + z"]),
+            ("y ~ x + [a + log(b) ~ z]", &["a ~ x + z", "log(b) ~ x + z"]),
+            (
+                "y ~ x + [a ~ z] + [b ~ w]",
+                &["a ~ x + z + w", "b ~ x + z + w"],
+            ),
+            // Nothing in a block gets lost
+            ("y ~ x + [a ~ z | f] | g", &["a ~ x + z | g + f"]),
+            ("y ~ x + [a ~ z | f]", &["a ~ x + z | f"]),
+            ("y ~ x + [a ~ z + [b ~ w]]", &["a ~ x + z + [b ~ w]"]),
+        ] {
+            let stages = formula(source).first_stages();
+            let displayed = stages.iter().map(ToString::to_string).collect::<Vec<_>>();
+            let expected = expected.iter().map(|source| formula(source).to_string());
+            assert_eq!(displayed, expected.collect::<Vec<_>>(), "{source}");
+        }
+    }
+
+    #[test]
+    fn first_stages_code_instruments_given_the_other_terms() {
+        let data = polars::df!(
+            "y" => [1.0, 2.0, 4.0, 3.0], "a" => [3.0, 1.0, 2.0, 5.0],
+            "z" => [1.0, 3.0, 2.0, 2.0], "g" => ["u", "v", "u", "v"],
+        )
+        .unwrap();
+        for (source, expected) in [
+            // Without an intercept, all levels are needed
+            ("y ~ [a ~ C(g)] - 1", &["C(g)[`u`]", "C(g)[`v`]"][..]),
+            // The fixed effects absorb the levels
+            ("y ~ [a ~ C(g) + z] | g", &["z"]),
+        ] {
+            let stages = formula(source).first_stages();
+            let models = stages.fit(&data, ColumnSelection::FullRank).unwrap();
+            let model = models.iter().next().unwrap();
+            let regressors = model.select(&[Role::Independent]).unwrap();
+            assert_eq!(names(&regressors), expected, "{source}");
+        }
     }
 
     #[test]
