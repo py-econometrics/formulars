@@ -29,7 +29,7 @@ use user::{UserError, UserState, UserTransform};
 
 use crate::fit::{Fit, Mode};
 use crate::formula::{Component, ComponentKey, Components};
-use crate::render::{render_call, render_parameter_value};
+use crate::render::{render_call, render_literal, render_parameter_value};
 pub(crate) use crate::transform::integer::IntegerEncodingState;
 use crate::transform::polynomial::PolynomialState;
 use crate::transform::state::ExportState;
@@ -168,7 +168,7 @@ pub(crate) trait TransformDefinition {
     }
 
     fn render_label(&self, label: &Scalar) -> String {
-        label.as_any_value().str_value().into_owned()
+        render_literal(label)
     }
 
     fn argument_count(&self) -> ArgumentCount;

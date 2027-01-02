@@ -1,6 +1,6 @@
 use super::input::{PreparedInput, numeric_column, output_column_name};
 use super::{ArgumentCount, ParameterValue, TransformDefinition};
-use crate::render::render_call;
+use crate::render::{render_call, render_scalar};
 use crate::{ComponentKey, Components, TransformError};
 use polars::prelude::{DataFrame, DataType, PlSmallStr, Scalar};
 use std::collections::BTreeMap;
@@ -39,6 +39,11 @@ impl TransformDefinition for GroupedTransform {
         } else {
             render_call(self.name(), arguments.iter().copied())
         }
+    }
+
+    // `group` and `loading` are fixed names and not values from the data
+    fn render_label(&self, label: &Scalar) -> String {
+        render_scalar(label)
     }
 }
 

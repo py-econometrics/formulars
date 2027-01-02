@@ -21,11 +21,6 @@ pub(crate) fn render_column_name(name: &str) -> String {
     }
 }
 
-/// Renders the label of an output column. In backticks, since it can contain any character
-pub(crate) fn render_label(label: &Scalar) -> String {
-    in_backticks(&render_scalar(label))
-}
-
 fn in_backticks(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
@@ -57,8 +52,12 @@ pub(crate) fn render_literal(scalar: &Scalar) -> String {
 
 /// Uses double quotes if `text` contains a single quote
 fn quoted(text: &str) -> String {
-    let quote = if text.contains('\'') { '"' } else { '\'' };
-    format!("{quote}{text}{quote}")
+    if text.contains('\'') {
+        // Double quotes are doubled if necessary
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        format!("'{text}'")
+    }
 }
 
 /// Renders `value` the way it is written in a formula, for example `['a', 'b']`

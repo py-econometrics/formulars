@@ -167,7 +167,7 @@ mod tests {
         let model = fit("y ~ C(a) | a", ColumnSelection::All);
         assert_eq!(
             columns(&model, Role::Independent),
-            ["1", "C(a)[`p`]", "C(a)[`q`]", "C(a)[`r`]"]
+            ["1", "C(a)['p']", "C(a)['q']", "C(a)['r']"]
         );
     }
 
@@ -175,7 +175,7 @@ mod tests {
     fn no_level_is_redundant_without_an_intercept() {
         assert_eq!(
             full_rank("y ~ C(a) - 1"),
-            ["C(a)[`p`]", "C(a)[`q`]", "C(a)[`r`]"]
+            ["C(a)['p']", "C(a)['q']", "C(a)['r']"]
         );
     }
 
@@ -185,11 +185,11 @@ mod tests {
             full_rank("y ~ C(a):C(b) + C(a) + C(b)"),
             [
                 "1",
-                "C(a)[`q`]:C(b)[`v`]",
-                "C(a)[`r`]:C(b)[`v`]",
-                "C(a)[`q`]",
-                "C(a)[`r`]",
-                "C(b)[`v`]"
+                "C(a)['q']:C(b)['v']",
+                "C(a)['r']:C(b)['v']",
+                "C(a)['q']",
+                "C(a)['r']",
+                "C(b)['v']"
             ],
         );
     }
@@ -199,44 +199,44 @@ mod tests {
         for (source, expected) in [
             (
                 "y ~ C(a, ref='q')",
-                &["1", "C(a, ref='q')[`p`]", "C(a, ref='q')[`r`]"][..],
+                &["1", "C(a, ref='q')['p']", "C(a, ref='q')['r']"][..],
             ),
             (
                 "y ~ C(a, bin={'pq': ['p', 'q']}, ref='pq')",
-                &["1", "C(a, bin={'pq': ['p', 'q']}, ref='pq')[`r`]"],
+                &["1", "C(a, bin={'pq': ['p', 'q']}, ref='pq')['r']"],
             ),
             (
                 "y ~ C(a, ref='q')*C(b, ref='v')",
                 &[
                     "1",
-                    "C(a, ref='q')[`p`]",
-                    "C(a, ref='q')[`r`]",
-                    "C(b, ref='v')[`u`]",
-                    "C(a, ref='q')[`p`]:C(b, ref='v')[`u`]",
-                    "C(a, ref='q')[`r`]:C(b, ref='v')[`u`]",
+                    "C(a, ref='q')['p']",
+                    "C(a, ref='q')['r']",
+                    "C(b, ref='v')['u']",
+                    "C(a, ref='q')['p']:C(b, ref='v')['u']",
+                    "C(a, ref='q')['r']:C(b, ref='v')['u']",
                 ],
             ),
             (
                 "y ~ C(a):C(b)",
                 &[
                     "1",
-                    "C(a)[`p`]:C(b)[`v`]",
-                    "C(a)[`q`]:C(b)[`u`]",
-                    "C(a)[`q`]:C(b)[`v`]",
-                    "C(a)[`r`]:C(b)[`u`]",
-                    "C(a)[`r`]:C(b)[`v`]",
+                    "C(a)['p']:C(b)['v']",
+                    "C(a)['q']:C(b)['u']",
+                    "C(a)['q']:C(b)['v']",
+                    "C(a)['r']:C(b)['u']",
+                    "C(a)['r']:C(b)['v']",
                 ],
             ),
             // Each term drops its own reference
             (
                 "y ~ C(a) + x + x:C(a, ref='r') - 1",
                 &[
-                    "C(a)[`p`]",
-                    "C(a)[`q`]",
-                    "C(a)[`r`]",
+                    "C(a)['p']",
+                    "C(a)['q']",
+                    "C(a)['r']",
                     "x",
-                    "C(a, ref='r')[`p`]:x",
-                    "C(a, ref='r')[`q`]:x",
+                    "C(a, ref='r')['p']:x",
+                    "C(a, ref='r')['q']:x",
                 ],
             ),
         ] {
@@ -249,34 +249,34 @@ mod tests {
         for (source, expected) in [
             (
                 "y ~ C(a, ref='q') + C(a, ref='p')",
-                ["1", "C(a, ref='q')[`p`]", "C(a, ref='q')[`r`]"],
+                ["1", "C(a, ref='q')['p']", "C(a, ref='q')['r']"],
             ),
             (
                 "y ~ C(a, ref='p') + C(a, ref='q') - 1",
                 [
-                    "C(a, ref='p')[`p`]",
-                    "C(a, ref='p')[`q`]",
-                    "C(a, ref='p')[`r`]",
+                    "C(a, ref='p')['p']",
+                    "C(a, ref='p')['q']",
+                    "C(a, ref='p')['r']",
                 ],
             ),
             (
                 "y ~ C(a, bin={'pq': ['p', 'q']}) + C(a, ref='r')",
                 [
                     "1",
-                    "C(a, bin={'pq': ['p', 'q']})[`r`]",
-                    "C(a, ref='r')[`p`]",
+                    "C(a, bin={'pq': ['p', 'q']})['r']",
+                    "C(a, ref='r')['p']",
                 ],
             ),
             (
                 "y ~ C(a, keep='p') + C(a, keep=['p', 'q'])",
-                ["1", "C(a, keep='p')[`p`]", "C(a, keep=['p', 'q'])[`q`]"],
+                ["1", "C(a, keep='p')['p']", "C(a, keep=['p', 'q'])['q']"],
             ),
             (
                 "y ~ C(a):C(a, bin={'qr': ['q', 'r']})",
                 [
                     "1",
-                    "C(a)[`q`]:C(a, bin={'qr': ['q', 'r']})[`qr`]",
-                    "C(a)[`r`]:C(a, bin={'qr': ['q', 'r']})[`qr`]",
+                    "C(a)['q']:C(a, bin={'qr': ['q', 'r']})['qr']",
+                    "C(a)['r']:C(a, bin={'qr': ['q', 'r']})['qr']",
                 ],
             ),
         ] {
@@ -295,11 +295,11 @@ mod tests {
         .unwrap();
         let main_effects_first = [
             "1",
-            "C(a)[`q`]",
-            "C(a)[`r`]",
-            "C(a)[`s`]",
-            "C(b)[`v`]",
-            "C(a)[`q`]:C(b)[`v`]",
+            "C(a)['q']",
+            "C(a)['r']",
+            "C(a)['s']",
+            "C(b)['v']",
+            "C(a)['q']:C(b)['v']",
         ];
         for (source, expected) in [
             ("y ~ C(a)*C(b)", &main_effects_first[..]),
@@ -312,15 +312,15 @@ mod tests {
             (
                 "y ~ C(a, omit='p')*C(b) - 1",
                 &[
-                    "C(a, omit='p')[`q`]",
-                    "C(a, omit='p')[`r`]",
-                    "C(a, omit='p')[`s`]",
-                    "C(b)[`u`]",
-                    "C(b)[`v`]",
-                    "C(a, omit='p')[`q`]:C(b)[`v`]",
+                    "C(a, omit='p')['q']",
+                    "C(a, omit='p')['r']",
+                    "C(a, omit='p')['s']",
+                    "C(b)['u']",
+                    "C(b)['v']",
+                    "C(a, omit='p')['q']:C(b)['v']",
                 ],
             ),
-            ("y ~ C(a):C(b) | a + b", &["C(a)[`q`]:C(b)[`v`]"]),
+            ("y ~ C(a):C(b) | a + b", &["C(a)['q']:C(b)['v']"]),
         ] {
             let models = crate::parse(source).unwrap();
             let models = models.fit(&data, ColumnSelection::FullRank).unwrap();
@@ -361,7 +361,7 @@ mod tests {
     #[test]
     fn a_fixed_effect_absorbs_the_constant() {
         for source in ["y ~ C(a) | b", "y ~ C(a) - 1 | b"] {
-            assert_eq!(full_rank(source), ["C(a)[`q`]", "C(a)[`r`]"], "{source}");
+            assert_eq!(full_rank(source), ["C(a)['q']", "C(a)['r']"], "{source}");
         }
     }
 
@@ -370,9 +370,9 @@ mod tests {
         for (source, expected) in [
             (
                 "y ~ C(a):C(b) | a + b",
-                &["C(a)[`q`]:C(b)[`v`]", "C(a)[`r`]:C(b)[`v`]"][..],
+                &["C(a)['q']:C(b)['v']", "C(a)['r']:C(b)['v']"][..],
             ),
-            ("y ~ C(a):t | a + t", &["C(a)[`q`]:t", "C(a)[`r`]:t"]),
+            ("y ~ C(a):t | a + t", &["C(a)['q']:t", "C(a)['r']:t"]),
             ("y ~ mul(x, t) | t", &["mul(t, x)"]),
         ] {
             assert_eq!(full_rank(source), expected, "{source}");
@@ -384,10 +384,10 @@ mod tests {
         for (source, expected) in [
             ("y ~ (x + t)*C(a) | a[x, t]", &[][..]),
             // Without an intercept, the group itself isn't absorbed
-            ("y ~ x*C(a) | a[[x]]", &["1", "C(a)[`q`]", "C(a)[`r`]"]),
+            ("y ~ x*C(a) | a[[x]]", &["1", "C(a)['q']", "C(a)['r']"]),
             ("y ~ x:t | a[x, t]", &["t:x"]),
             ("y ~ x:t | t[x]", &[]),
-            ("y ~ C(b):x - 1 | a[x]", &["C(b)[`v`]:x"]),
+            ("y ~ C(b):x - 1 | a[x]", &["C(b)['v']:x"]),
         ] {
             assert_eq!(full_rank(source), expected, "{source}");
         }
@@ -399,7 +399,7 @@ mod tests {
         let input = polars::df!("y" => [1.0], "a" => ["q"]).unwrap();
         assert_eq!(
             columns(&model.transform(&input).unwrap(), Role::Independent),
-            ["1", "C(a)[`q`]", "C(a)[`r`]"]
+            ["1", "C(a)['q']", "C(a)['r']"]
         );
     }
 
@@ -408,7 +408,7 @@ mod tests {
         let model = fit("C(a) ~ x | a", ColumnSelection::FullRank);
         assert_eq!(
             columns(&model, Role::Dependent),
-            ["C(a)[`p`]", "C(a)[`q`]", "C(a)[`r`]"]
+            ["C(a)['p']", "C(a)['q']", "C(a)['r']"]
         );
     }
 
@@ -418,7 +418,7 @@ mod tests {
         let children = model.children(Role::Independent);
         assert_eq!(
             columns(children.iter().next().unwrap(), Role::Independent),
-            ["1", "C(a)[`q`]", "C(a)[`r`]"]
+            ["1", "C(a)['q']", "C(a)['r']"]
         );
     }
 }
