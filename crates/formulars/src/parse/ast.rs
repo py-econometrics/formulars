@@ -115,6 +115,8 @@ pub(super) enum ExpressionAst<L: Layer> {
     Add(<L::Operators as Operations>::Addition, Binary<Self>),
     Subtract(<L::Operators as Operations>::Subtraction, Binary<Self>),
     Negate(<L::Operators as Operations>::Negation, Box<Self>),
+    /// `0`, which removes the intercept like `-1`, but is written without an operator
+    Zero(<L::Operators as Operations>::Negation, L::Atom),
     Interact(<L::Operators as Operations>::Interaction, Binary<Self>),
     InteractFully(<L::Operators as Operations>::FullInteraction, Binary<Self>),
     Nesting(<L::Operators as Operations>::Nesting, Binary<Self>),
@@ -294,6 +296,23 @@ pub(super) struct FormulaAst {
 /// Implements the lifecycle of an [`ExpressionAst`]:
 /// atom -> operators -> embed -> annotate -> next layer ->
 impl<L: Layer> ExpressionAst<L> {
+    /// The operator that combines the operands of this node, as it is written
+    pub(super) fn operator(&self) -> Option<&'static str> {
+        match self {
+            Self::Add(..) => Some("+"),
+            Self::Subtract(..) | Self::Negate(..) => Some("-"),
+            Self::Interact(..) => Some(":"),
+            Self::InteractFully(..) => Some("*"),
+            Self::Nesting(..) => Some("/"),
+            Self::Power(..) => Some("^"),
+            Self::Atom(_)
+            | Self::Zero(..)
+            | Self::Embedded(..)
+            | Self::Parenthesized(_)
+            | Self::Stepwise(..) => None,
+        }
+    }
+
     pub(super) fn embed(inner: L::Inner) -> Self {
         Self::Embedded(inner, None)
     }

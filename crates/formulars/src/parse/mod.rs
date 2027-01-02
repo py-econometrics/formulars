@@ -4,7 +4,7 @@ mod expand;
 use crate::Role;
 use crate::fit::Fit;
 use crate::formula::{Expression, FactorKind, Term, VariableDefinition, VaryingSlopes};
-use crate::formula::{Factor, Formula, Formulas, push_unique};
+use crate::formula::{Factor, Formula, Formulas};
 use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
 use crate::transform::user::{UserTransform, UserTransforms};
@@ -718,7 +718,10 @@ impl<L: ParseLayer> ParseExpression for ast::ExpressionAst<L> {
     fn atom(cursor: &mut Input<'_>) -> ModalResult<Self> {
         match opt(L::Atom::parse).parse_next(cursor)? {
             Some((atom, false)) => Ok(Self::Atom(atom)),
-            Some((atom, true)) => construction_result(cursor, Self::Atom(atom).negate().ok()),
+            Some((atom, true)) => {
+                let zero = ast::permitted(atom, Self::Zero);
+                construction_result(cursor, zero.ok())
+            }
             None => L::Inner::atom(cursor).map(Self::embed),
         }
     }
@@ -856,7 +859,10 @@ pub fn parse_many<'a>(
         })?;
 
         for formula in expanded {
-            push_unique(&mut formulas, formula);
+            match formulas.iter_mut().find(|existing| **existing == formula) {
+                Some(existing) => existing.add_operators(&formula),
+                None => formulas.push(formula),
+            }
         }
     }
 
@@ -1640,6 +1646,109 @@ mod tests {
             let expected = expected.map(|right| format!("y ~ {right}"));
             assert_eq!(expand(&format!("y ~ {source}")), expected);
         }
+    }
+
+    /// The operators in `role` of each formula that `source` stands for
+    fn operators(source: &str, role: Role) -> Vec<String> {
+        let formulas = parse(source).unwrap();
+        let operators = formulas.iter().map(|formula| formula.operators(role));
+        operators
+            .map(|operators| operators.into_iter().collect::<Vec<_>>().join(" "))
+            .collect()
+    }
+
+    #[test]
+    fn operators_are_kept_as_written() {
+        for (source, expected) in [
+            ("x", ""),
+            ("0", ""),
+            ("x + z", "+"),
+            ("x + 0", "+"),
+            ("x - z", "-"),
+            ("x - 1", "-"),
+            ("-1", "-"),
+            ("x - (-z)", "-"),
+            ("x:z", ":"),
+            ("x*z", "*"),
+            ("x/z", "/"),
+            ("x^2", "^"),
+            ("x**2", "^"),
+            ("(x)", ""),
+            ("(x + z)^2 - x:z", "+ - : ^"),
+            ("a - (x*z)", "* -"),
+            // Not operators between terms
+            ("I(x - z)", ""),
+            ("{x^2}", ""),
+            ("log(x*z)", ""),
+            ("i(g, x)", ""),
+            ("C(g, ref=-1)", ""),
+            ("`x - z`", ""),
+        ] {
+            assert_eq!(
+                operators(&format!("{source} ~ w"), Role::Dependent),
+                [expected],
+                "{source}"
+            );
+            assert_eq!(
+                operators(&format!("w ~ {source}"), Role::Independent),
+                [expected],
+                "{source}"
+            );
+        }
+        for (source, expected) in [("f", ""), ("f + g", "+"), ("f:g[x, z]", ":")] {
+            let source = format!("y - z ~ x | {source}");
+            assert_eq!(operators(&source, Role::FixedEffect), [expected]);
+            // Dropping the intercept because of the fixed effects isn't written
+            assert_eq!(operators(&source, Role::Independent), [""]);
+            assert_eq!(operators(&source, Role::Dependent), ["-"]);
+        }
+    }
+
+    #[test]
+    fn stepwise_alternatives_have_their_own_operators() {
+        for (source, expected) in [
+            ("sw(x - z, x:z, a)", &["-", ":", ""][..]),
+            ("csw(x, z, a)", &["", "", ""]),
+            ("csw0(x, a*z, b)", &["", "", "*", "*"]),
+            ("mvsw(x, a/z)", &["", "", "/", "/"]),
+            ("a + sw0(x - z, b)", &["+", "+ -", "+"]),
+            ("a:csw(x, z)", &[":", ":"]),
+        ] {
+            assert_eq!(
+                operators(&format!("y ~ {source}"), Role::Independent),
+                expected,
+                "{source}"
+            );
+        }
+        // Equal formulas are kept once, with the operators of both
+        for source in ["sw(y, y - z) ~ x", "sw(y - z, y) ~ x"] {
+            assert_eq!(operators(source, Role::Dependent), ["-"], "{source}");
+        }
+        let formulas = parse("y ~ sw([a ~ z], [a - b ~ z])").unwrap();
+        let formula = formulas.iter().next().unwrap();
+        let child = &formula.children(Role::Independent)[0];
+        assert_eq!(formulas.len(), 1);
+        assert_eq!(Vec::from_iter(child.operators(Role::Dependent)), ["-"]);
+    }
+
+    #[test]
+    fn child_formulas_have_their_own_operators() {
+        let formulas = parse("y ~ x + [a - b ~ z:w]").unwrap();
+        let formula = formulas.iter().next().unwrap();
+        let child = &formula.children(Role::Independent)[0];
+        for (formula, role, expected) in [
+            (formula, Role::Dependent, &[][..]),
+            (formula, Role::Independent, &["+"]),
+            (child, Role::Dependent, &["-"]),
+            (child, Role::Independent, &[":"]),
+        ] {
+            assert_eq!(Vec::from_iter(formula.operators(role)), expected);
+        }
+    }
+
+    #[test]
+    fn operators_do_not_distinguish_formulas() {
+        assert_eq!(parse("y ~ x*z").unwrap(), parse("y ~ x + z + x:z").unwrap());
     }
 
     #[test]

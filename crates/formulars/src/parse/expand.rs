@@ -16,6 +16,17 @@ fn cartesian_product_with<L: Clone, R: Clone, O>(
     alternatives
 }
 
+/// Notes in each alternative that `operator` was written
+fn with_operator(
+    mut alternatives: Vec<formula::Expression>,
+    operator: Option<&'static str>,
+) -> Vec<formula::Expression> {
+    for alternative in &mut alternatives {
+        alternative.operators.extend(operator);
+    }
+    alternatives
+}
+
 impl FormulaAst {
     pub(in crate::parse) fn expand(&self) -> Vec<crate::Formula> {
         let left = self
@@ -215,11 +226,11 @@ where
     L::Annotation: EmbeddedExpansion,
 {
     fn expand(&self) -> Vec<formula::Expression> {
-        match self {
+        let alternatives = match self {
             Self::Atom(atom) => atom.expand_atom(),
             Self::Embedded(inner, annotation) => L::Annotation::expand(inner, annotation.as_ref()),
 
-            Self::Add(_, _) | Self::Subtract(_, _) | Self::Negate(_, _) => {
+            Self::Add(..) | Self::Subtract(..) | Self::Negate(..) | Self::Zero(..) => {
                 self.apply_to(formula::Expression::from_iter([]))
             }
 
@@ -252,11 +263,12 @@ where
             Self::Stepwise(_, operator, first, rest) => {
                 operator.expand(std::iter::once(&**first).chain(rest).map(Self::expand))
             }
-        }
+        };
+        with_operator(alternatives, self.operator())
     }
 
     fn apply_to(&self, accumulated: formula::Expression) -> Vec<formula::Expression> {
-        match self {
+        let alternatives = match self {
             Self::Embedded(inner, annotation) => {
                 L::Annotation::apply(inner, annotation.as_ref(), accumulated)
             }
@@ -277,12 +289,19 @@ where
 
             Self::Negate(_, expression) => expression.subtract_from(accumulated),
 
+            Self::Zero(_, intercept) => intercept
+                .expand_atom()
+                .into_iter()
+                .map(|value| accumulated.clone().subtract(value))
+                .collect(),
+
             _ => self
                 .expand()
                 .into_iter()
                 .map(|value| accumulated.clone().add(value))
                 .collect(),
-        }
+        };
+        with_operator(alternatives, self.operator())
     }
 
     fn subtract_from(&self, accumulated: formula::Expression) -> Vec<formula::Expression> {
@@ -292,6 +311,12 @@ where
             }
 
             Self::Negate(_, expression) => expression.apply_to(accumulated),
+
+            Self::Zero(_, intercept) => intercept
+                .expand_atom()
+                .into_iter()
+                .map(|value| accumulated.clone().add(value))
+                .collect(),
 
             _ => self
                 .expand()
