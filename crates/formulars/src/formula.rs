@@ -1049,6 +1049,11 @@ impl Formula {
         }
     }
 
+    /// The columns that the formula reads, including those of its child formulas
+    pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
+        input_names(&self.all_terms())
+    }
+
     fn collect_terms<'a>(&'a self, output: &mut Vec<&'a Term>) {
         for expression in self.expressions.values() {
             output.extend(&expression.terms);
@@ -1124,8 +1129,7 @@ impl Formulas {
     }
 
     pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
-        let terms: Vec<&Term> = self.iter().flat_map(Formula::all_terms).collect();
-        input_names(&terms)
+        self.iter().flat_map(Formula::input_names).collect()
     }
 
     pub fn get_by_str<'a>(&self, source: &'a str) -> ParseResult<'a, Option<&Formula>> {
