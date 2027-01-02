@@ -1122,9 +1122,10 @@ fn type_error<T>(expected: &str, received: &Bound<'_, PyAny>) -> PyResult<T> {
     Err(PyTypeError::new_err(message))
 }
 
-/// Fills `lineno` and `offset`. The message already shows the line, so `text` stays empty
+/// Converts a parse error to Python's `SyntaxError`
 fn syntax_error(error: formulars::SyntaxError) -> PyErr {
     let (line, column) = formulars::error_position(&error);
+    // Python expects `(filename, lineno, offset, text)`
     let location = (None::<&str>, line, column, None::<&str>);
     PySyntaxError::new_err((error.to_string(), location))
 }

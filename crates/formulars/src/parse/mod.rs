@@ -800,6 +800,9 @@ pub type SyntaxError<'i> = ParseError<Input<'i>, ContextError>;
 pub(crate) type ParseResult<'i, T> = Result<T, SyntaxError<'i>>;
 
 /// The line and the character in it where parsing failed, both counted from 1
+///
+/// `winnow` only gives the offset in bytes from the start of the formula string. It differs from
+/// the character if there are non-ASCII names or several lines
 pub fn error_position(error: &SyntaxError) -> (usize, usize) {
     let parsed = &error.input().input[..error.offset()];
     let line_start = parsed.rfind('\n').map_or(0, |newline| newline + 1);
