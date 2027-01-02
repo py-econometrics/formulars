@@ -697,6 +697,11 @@ impl Term {
         }
     }
 
+    /// The columns that the term reads
+    pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
+        input_names(&[self])
+    }
+
     pub(crate) fn all_factors(&self) -> Vec<&Arc<Factor>> {
         let mut factors = Vec::new();
         if let Some(source) = self.source() {
