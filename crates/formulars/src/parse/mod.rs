@@ -25,7 +25,7 @@ use winnow::combinator::{
 use winnow::error::{
     ContextError, ErrMode, FromExternalError, ParseError, StrContext, StrContextValue,
 };
-use winnow::stream::Stateful;
+use winnow::stream::{Stateful, Stream};
 use winnow::token::{one_of, take_while};
 use winnow::{ModalResult, Parser};
 
@@ -849,7 +849,33 @@ pub fn parse_many<'a>(
     Ok(Formulas::new(formulas))
 }
 
-pub(crate) fn parse_term<'a>(
+/// Parses one term without a constant, such as `log(x)`, into the formula that has no other column
+pub fn parse_term(source: &str) -> ParseResult<'_, Formula> {
+    let term = |cursor: &mut Input<'_>| -> ModalResult<Expression> {
+        let start = cursor.checkpoint();
+        let node = parse_node::<ast::SingleTerm>(cursor)?;
+        let expression = node.expand().remove(0);
+        if expression.is_one_regressor() {
+            return Ok(expression);
+        }
+        cursor.reset(&start);
+        fail.context(StrContext::Expected(StrContextValue::Description(
+            "a single term such as `x` or `log(x)`",
+        )))
+        .parse_next(cursor)
+    };
+    let end = eof.context(StrContext::Expected(StrContextValue::Description(
+        "the end of the term",
+    )));
+    delimited(multispace0, term, (multispace0, end))
+        .map(Formula::from_regressors)
+        .parse(Input {
+            input: source,
+            state: UserTransforms::default(),
+        })
+}
+
+pub(crate) fn parse_terms<'a>(
     source: &'a str,
     role: Role,
     transforms: &UserTransforms,
@@ -1256,6 +1282,25 @@ mod tests {
             ("y ~ sw(x z)", 9),
         ] {
             assert_eq!(parse(source).unwrap_err().offset(), offset, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_term_is_the_only_column_of_its_formula() {
+        for (source, expected) in [
+            ("x", "x - 1"),
+            (" log(x) ", "log(x) - 1"),
+            ("I(x + z)", "add(x, z) - 1"),
+            ("`a b`", "`a b` - 1"),
+            ("z:x", "x:z - 1"),
+        ] {
+            assert_eq!(parse_term(source).unwrap().to_string(), expected);
+        }
+        for source in [
+            "", "1", "0", "1 + x", "x + z", "x - z", "x - 1", "0 + x", "x + x", "-x", "x^2", "x*z",
+            "x - x", "y ~ x", "x | f", "sw(x, z)", "[a ~ z]", "log(x", "x z", "I(2*3)", "log(2)",
+        ] {
+            assert!(parse_term(source).is_err(), "{source}");
         }
     }
 

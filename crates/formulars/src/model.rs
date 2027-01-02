@@ -3,7 +3,7 @@ use crate::formula::{
     BuiltFactors, FittedExpression, FittedTerm, Role, Term, ValidationError, evaluate_terms,
     input_names, parse_one, restore_factors, save_factors,
 };
-use crate::parse::{ParseResult, parse_term};
+use crate::parse::{ParseResult, parse_terms};
 use crate::selection::ColumnSelection;
 use crate::transform::TransformError;
 use crate::transform::user::UserTransforms;
@@ -93,7 +93,7 @@ impl FittedFormula {
         let expression = self.expression(role)?;
 
         let transforms = UserTransforms::from_formulas([&self.formula]);
-        let query = parse_term(source, role, &transforms)
+        let query = parse_terms(source, role, &transforms)
             .map_err(|error| SelectionError::InvalidQuery(error.to_string()))?;
 
         let selected = expression.select_terms(&query)?;

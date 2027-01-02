@@ -22,6 +22,7 @@ from ._formulars import (
     Term,
     TransformCall,
     TransformState,
+    parse_term,
 )
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "TransformState",
     "UserTransform",
     "parse",
+    "parse_term",
 ]
 
 

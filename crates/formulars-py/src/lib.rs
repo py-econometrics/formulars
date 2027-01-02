@@ -15,7 +15,7 @@ mod _formulars {
     use super::{
         BuiltFixedEffect, BuiltFormula, BuiltFormulas, Factor, FactorContribution, FittedFormula,
         FittedFormulas, FittedTerm, FixedEffect, Formula, FormulaColumn, Formulas, Role, Term,
-        TransformCall, TransformState,
+        TransformCall, TransformState, parse_term,
     };
 
     /// Converts `data` to a Rust `DataFrame` and back to Python without evaluating any formula.
@@ -213,6 +213,13 @@ fn read_columns(data: &Bound<'_, PyAny>, names: &BTreeSet<PlSmallStr>) -> PyResu
     let names = names.iter().map(PlSmallStr::as_str).collect::<Vec<_>>();
     let PyDataFrame(selected) = data.get_item(names).map_err(value_error)?.extract()?;
     Ok(selected)
+}
+
+#[pyfunction]
+fn parse_term(term: &str) -> PyResult<Formula> {
+    formulars::parse_term(term)
+        .map(|inner| Formula { inner })
+        .map_err(syntax_error)
 }
 
 #[pyclass(frozen, module = "formulars")]

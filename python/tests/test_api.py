@@ -46,6 +46,15 @@ def test_parse_rejects_other_types(formulas):
         formulars.parse(formulas)
 
 
+def test_a_term_is_the_only_column_of_its_formula(data):
+    formula = formulars.parse_term("I(x + z)")
+    expected = data.select((polars.col("x") + polars.col("z")).alias("add(x, z)"))
+    model = formulars.parse(str(formula)).fit(data)[0]
+    assert_frame_equal(model.design(), expected)
+    with pytest.raises(SyntaxError):
+        formulars.parse_term("x + z")
+
+
 @pytest.mark.parametrize("formulas", ["y ~", ["y ~"]])
 def test_syntax_errors_raise_syntax_error(formulas):
     with pytest.raises(SyntaxError):

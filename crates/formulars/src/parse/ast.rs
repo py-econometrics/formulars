@@ -214,6 +214,17 @@ impl Operations for FixedEffectOperations {
     type Nesting = Forbidden;
 }
 
+pub(super) enum TermOperations {}
+
+impl Operations for TermOperations {
+    type Addition = Forbidden;
+    type Subtraction = Forbidden;
+    type Negation = Forbidden;
+    type Interaction = Permitted;
+    type FullInteraction = Forbidden;
+    type Nesting = Forbidden;
+}
+
 /// A formula with stepwise calls
 pub(super) enum SimpleFormula {}
 impl Layer for SimpleFormula {
@@ -239,6 +250,16 @@ pub(super) enum SingleSimpleFormula {}
 impl Layer for SingleSimpleFormula {
     type Atom = crate::Term;
     type Operators = FormulaOperations;
+    type Inner = Forbidden;
+    type Annotation = Forbidden;
+    type Stepwise = Forbidden;
+}
+
+/// A single term, such as `x`, `log(x)` or `x:z`
+pub(super) enum SingleTerm {}
+impl Layer for SingleTerm {
+    type Atom = crate::Term;
+    type Operators = TermOperations;
     type Inner = Forbidden;
     type Annotation = Forbidden;
     type Stepwise = Forbidden;

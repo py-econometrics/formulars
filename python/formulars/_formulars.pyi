@@ -180,3 +180,5 @@ class Role:
     Dependent: ClassVar[Role]
     Independent: ClassVar[Role]
     FixedEffect: ClassVar[Role]
+
+def parse_term(term: str) -> Formula: ...
