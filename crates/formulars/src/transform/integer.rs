@@ -53,10 +53,19 @@ impl Definition<IntegerEncodingState> for IntegerEncodingDefinition {
     type Output = DataFrame;
 
     fn fit(&self, inputs: &PreparedInput) -> Result<IntegerEncodingState, TransformError> {
-        Ok(IntegerEncodingState {
+        Ok(self.fit_transform(inputs)?.0)
+    }
+
+    fn fit_transform(
+        &self,
+        inputs: &PreparedInput,
+    ) -> Result<(IntegerEncodingState, Self::Output), TransformError> {
+        let (codes, mapping) = tuple_codes(&inputs.frame)?;
+        let state = IntegerEncodingState {
             fields: inputs.fields.clone(),
-            mapping: tuple_codes(&inputs.frame)?,
-        })
+            mapping,
+        };
+        Ok((state, codes.with_name(output_column_name(0)).into_frame()))
     }
 
     fn transform(

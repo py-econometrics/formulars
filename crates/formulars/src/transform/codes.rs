@@ -1,12 +1,12 @@
 use super::TransformError;
 use super::input::output_column_name;
 use polars::prelude::{
-    BooleanChunked, Column, DataFrame, DataType, Float64Chunked, IntoColumn, IntoLazy, JoinType,
-    MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series, UniqueKeepStrategy,
-    all_horizontal, col, dtype_cols, lit, when,
+    BooleanChunked, Column, DataFrame, DataType, Float64Chunked, IdxCa, IntoColumn, IntoLazy,
+    JoinType, MaintainOrderJoin, NULL, NamedFrom, PolarsResult, Scalar, Series, UInt32Chunked, col,
+    lit, when,
 };
 use polars_arrow::array::BooleanArray;
-use polars_arrow::bitmap::MutableBitmap;
+use polars_arrow::bitmap::{Bitmap, MutableBitmap};
 use polars_arrow::compute::utils::combine_validities_and;
 use polars_arrow::datatypes::ArrowDataType;
 use std::collections::BTreeSet;
@@ -14,33 +14,67 @@ use std::collections::BTreeSet;
 /// The column of a mapping frame that holds each tuple's code
 pub(super) const CODE_COLUMN: &str = "__code";
 
-/// Numbers the distinct tuples of values in `frame`
+/// Numbers the distinct tuples of values in `frame` in the order in which they first appear
 ///
-/// The result has one row per tuple, in the order of the codes: `frame`'s columns, and the tuple's
-/// code in `CODE_COLUMN`.
-/// Tuples containing a null or NaN are omitted.
-pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<DataFrame> {
-    let tuples = if let [input] = frame.columns()
+/// Returns each row's code, and a mapping with one row per tuple, in the order of the codes:
+/// `frame`'s columns, and the tuple's code in `CODE_COLUMN`.
+/// Tuples containing a null are omitted, and their rows have a null code. NaN is already null when
+/// a transform is fitted.
+pub(super) fn tuple_codes(frame: &DataFrame) -> PolarsResult<(Column, DataFrame)> {
+    if let [input] = frame.columns()
         && (input.dtype().is_categorical() || input.dtype().is_enum())
     {
-        input.drop_nulls().unique_stable()?.into_frame().lazy()
-    } else {
-        // Prevent encoding NaN as a category
-        let not_nan = dtype_cols([DataType::Float32, DataType::Float64])
-            .as_selector()
-            .as_expr()
-            .is_not_nan();
-        frame
-            .clone()
-            .lazy()
-            .drop_nulls(None)
-            .filter(all_horizontal([not_nan])?)
-            .unique_stable(None, UniqueKeepStrategy::First)
-    };
-    tuples
-        .with_row_index(CODE_COLUMN, None)
-        .with_columns([col(CODE_COLUMN).strict_cast(DataType::UInt32)])
-        .collect()
+        // Looking codes up in the column's dictionary is faster than grouping the rows
+        let mapping = with_codes(input.drop_nulls().unique_stable()?.into_frame())?;
+        return Ok((map_codes(frame, &mapping)?, mapping));
+    }
+
+    const ROW_COLUMN: &str = "__row";
+    let columns = frame.columns().iter();
+    let keys = columns.map(|column| col(column.name().clone()));
+    // Finding each row's tuple in one pass is faster than joining the distinct tuples back
+    let first_row = col(ROW_COLUMN).first().over(keys.collect::<Vec<_>>())?;
+    let first_rows = frame
+        .clone()
+        .lazy()
+        .with_row_index(ROW_COLUMN, None)
+        .select([first_row])
+        .collect()?;
+    let first_rows = first_rows.column(ROW_COLUMN)?.idx()?.rechunk();
+
+    let validity = row_validity(frame);
+    let is_valid = |row| validity.as_ref().is_none_or(|valid| valid.get_bit(row));
+    let mut codes = Vec::<u32>::with_capacity(frame.height());
+    let mut tuples = Vec::new();
+    for (row, &first_row) in first_rows.downcast_as_array().values().iter().enumerate() {
+        let code = if first_row as usize != row {
+            codes[first_row as usize]
+        } else if is_valid(row) {
+            tuples.push(first_row);
+            tuples.len() as u32 - 1
+        } else {
+            // Nullified by `validity`
+            0
+        };
+        codes.push(code);
+    }
+    let codes = UInt32Chunked::from_vec_validity(CODE_COLUMN.into(), codes, validity);
+    let mapping = with_codes(frame.take(&IdxCa::from_vec("".into(), tuples))?)?;
+    Ok((codes.into_column(), mapping))
+}
+
+/// Adds the codes of `tuples`, which are their row indices, in `CODE_COLUMN`
+fn with_codes(mut tuples: DataFrame) -> PolarsResult<DataFrame> {
+    let codes = (0..tuples.height() as u32).collect::<Vec<_>>();
+    tuples.with_column(Column::new(CODE_COLUMN.into(), codes))?;
+    Ok(tuples)
+}
+
+/// The rows without a null, or `None` if no column contains nulls
+fn row_validity(frame: &DataFrame) -> Option<Bitmap> {
+    let columns = frame.columns().iter();
+    let validity = columns.filter_map(Column::rechunk_validity);
+    validity.reduce(|left, right| &left & &right)
 }
 
 pub(super) fn map_codes(frame: &DataFrame, mapping: &DataFrame) -> PolarsResult<Column> {
@@ -67,11 +101,7 @@ pub(super) fn map_codes(frame: &DataFrame, mapping: &DataFrame) -> PolarsResult<
 
     // A join is slower when a column contains nulls; join on columns without nulls and use
     // the validity mask to nullify later which works because it's an n:1 left join
-    let validity = frame
-        .columns()
-        .iter()
-        .filter_map(Column::rechunk_validity)
-        .reduce(|left, right| &left & &right);
+    let validity = row_validity(frame);
     let frame = match validity {
         None => frame.clone(),
         Some(_) => {
@@ -298,6 +328,7 @@ impl Codes {
 
 #[cfg(test)]
 mod tests {
+    use super::tuple_codes;
     use crate::ColumnSelection;
     use polars::prelude::{DataFrame, df};
 
@@ -311,6 +342,19 @@ mod tests {
         columns
             .map(|column| column.bool().unwrap().iter().collect())
             .collect()
+    }
+
+    #[test]
+    fn tuples_with_a_null_have_no_code() {
+        let frame = df!(
+            "a" => [Some("x"), None, Some("y"), Some("x"), Some("x")],
+            "b" => [Some(1), Some(1), Some(1), None, Some(1)],
+        )
+        .unwrap();
+        let (codes, mapping) = tuple_codes(&frame).unwrap();
+        let codes = codes.u32().unwrap().iter().collect::<Vec<_>>();
+        assert_eq!(codes, [Some(0), None, Some(1), None, Some(0)]);
+        assert_eq!(mapping.height(), 2);
     }
 
     #[test]
