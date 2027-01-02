@@ -81,7 +81,7 @@ jobs:
           echo "candidate=$candidate" >> "$GITHUB_OUTPUT"
           echo "base=$base" >> "$GITHUB_OUTPUT"
       # The runner has to match the version of the library
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: gungraun-runner@${{ steps.gungraun.outputs.candidate }}
       - name: Install Valgrind
