@@ -7,7 +7,7 @@ use crate::parse::{ParseResult, parse_term};
 use crate::selection::ColumnSelection;
 use crate::transform::TransformError;
 use crate::transform::user::UserTransforms;
-use crate::{BuiltFixedEffect, Formula, FormulaColumn};
+use crate::{BuiltFixedEffect, FittedFixedEffect, Formula, FormulaColumn};
 use polars::error::{PolarsError, PolarsResult};
 use polars::prelude::{BooleanChunked, Column, DataFrame, PlSmallStr, Scalar};
 use rmp_serde::{decode, encode};
@@ -39,6 +39,11 @@ impl FittedFormula {
         self.expressions
             .get(&role)
             .map_or(&[], FittedExpression::terms)
+    }
+
+    pub fn fixed_effects(&self) -> impl Iterator<Item = FittedFixedEffect> {
+        let terms = self.terms(Role::FixedEffect).iter();
+        terms.filter_map(|term| FittedFixedEffect::new(term.term()))
     }
 
     pub fn input_names(&self) -> BTreeSet<PlSmallStr> {
