@@ -816,7 +816,21 @@ fn parse_nested_formula_ast(cursor: &mut Input<'_>) -> ModalResult<ast::FormulaA
     Ok(formula)
 }
 
-pub(crate) type ParseResult<'i, T> = Result<T, ParseError<Input<'i>, ContextError>>;
+pub type SyntaxError<'i> = ParseError<Input<'i>, ContextError>;
+pub(crate) type ParseResult<'i, T> = Result<T, SyntaxError<'i>>;
+
+/// The line and the character in it where parsing failed, both counted from 1
+///
+/// `winnow` only gives the offset in bytes from the start of the formula string. It differs from
+/// the character if there are non-ASCII names or several lines
+pub fn error_position(error: &SyntaxError) -> (usize, usize) {
+    let parsed = &error.input().input[..error.offset()];
+    let line_start = parsed.rfind('\n').map_or(0, |newline| newline + 1);
+    (
+        parsed.matches('\n').count() + 1,
+        parsed[line_start..].chars().count() + 1,
+    )
+}
 
 pub fn parse(source: &str) -> ParseResult<'_, Formulas> {
     parse_many([source], &UserTransforms::default())
@@ -1256,6 +1270,20 @@ mod tests {
             ("y ~ sw(x z)", 9),
         ] {
             assert_eq!(parse(source).unwrap_err().offset(), offset, "{source}");
+        }
+    }
+
+    #[test]
+    fn positions_count_lines_and_characters() {
+        for (source, position) in [
+            ("y x", (1, 3)),
+            ("y ~", (1, 4)),
+            ("y ~ (`収入` + )", (1, 13)),
+            ("y ~ x\n+ z z", (2, 5)),
+            ("y ~ x +\n", (2, 1)),
+        ] {
+            let error = parse(source).unwrap_err();
+            assert_eq!(error_position(&error), position, "{source}");
         }
     }
 
