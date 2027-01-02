@@ -28,6 +28,7 @@ def first_call(source: str) -> formulars.TransformCall:
         ("C(g, omit='a')", {"omit": "a"}),
         ("C(g, omit=['a', 'b'])", {"omit": ["a", "b"]}),
         ("C(g, bin={'ab': ['a', 'b']})", {"bin": {"ab": ["a", "b"]}}),
+        ("C(g, bin={1: [1, 2], '1': 3})", {"bin": {1: [1, 2], "1": 3}}),
     ],
 )
 def test_parameters_convert_to_python_values(source, expected):

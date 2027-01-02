@@ -72,7 +72,7 @@ impl LevelSelection {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CategoricalDefinition {
     selection: Option<LevelSelection>,
-    bins: Option<Vec<(PlSmallStr, Levels)>>,
+    bins: Option<Vec<(Scalar, Levels)>>,
 }
 
 impl CategoricalDefinition {
@@ -83,7 +83,7 @@ impl CategoricalDefinition {
 
     pub(crate) fn new(
         selection: Option<LevelSelection>,
-        bins: Option<Vec<(PlSmallStr, Levels)>>,
+        bins: Option<Vec<(Scalar, Levels)>>,
     ) -> Self {
         // `bin={}` merges nothing, so an empty dict means no `bin`
         let bins = bins.filter(|bins| !bins.is_empty());
@@ -105,11 +105,12 @@ impl CategoricalDefinition {
             Some(ParameterValue::Map(bins)) => Some(
                 bins.into_iter()
                     .map(|(name, members)| {
-                        let members = Levels::from_parameter(&format!("bin '{name}'"), members)?;
+                        let bin = format!("bin {}", render_literal(&name));
+                        let members = Levels::from_parameter(&bin, members)?;
                         // An empty bin would encode a column without any levels
                         if members.as_slice().is_empty() {
                             return Err(TransformError::InvalidParameter(format!(
-                                "bin '{name}' must name at least one level"
+                                "{bin} must name at least one level"
                             )));
                         }
                         Ok((name, members))
@@ -259,12 +260,21 @@ impl CategoricalDefinition {
             })
     }
 
+    /// Try to cast a bin's name to the input dtype, otherwise return unchanged
+    fn convert_name(name: &Scalar, dtype: &DataType) -> Scalar {
+        Self::convert_level(Self::BIN_PARAMETER, name, dtype).unwrap_or_else(|_| name.clone())
+    }
+
     /// Builds the one-hot encoding: one column per unbinned level or bin
     fn bin_levels(
-        bins: &[(PlSmallStr, Levels)],
+        bins: &[(Scalar, Levels)],
         levels: &Series,
     ) -> Result<(Vec<EncodedColumn>, Vec<usize>), TransformError> {
         let fitted_levels = fitted_levels(levels)?;
+        let names = bins
+            .iter()
+            .map(|(name, _)| Self::convert_name(name, levels.dtype()))
+            .collect::<Vec<_>>();
         // Populate mapping of level index to bin
         let mut level_bins: Vec<Option<usize>> = vec![None; levels.len()];
         for (bin, (name, members)) in bins.iter().enumerate() {
@@ -277,21 +287,26 @@ impl CategoricalDefinition {
                     Some(other) => {
                         let (other_name, _) = &bins[other];
                         return Err(TransformError::InvalidParameter(format!(
-                            "level {} is in bins '{other_name}' and '{name}'",
+                            "level {} is in bins {} and {}",
                             render_literal(member),
+                            render_literal(other_name),
+                            render_literal(name),
                         )));
                     }
                 }
             }
         }
-        // A bin can't be named like an unbinned level
-        for (name, _) in bins {
-            if (0..levels.len()).any(|index| {
-                level_bins[index].is_none() && render_scalar(&fitted_levels[index]) == name.as_str()
-            }) {
+        for (bin, name) in names.iter().enumerate() {
+            // Names can be equal after the conversion, like 3 and 3.0 for integers
+            if names[..bin].contains(name) {
                 return Err(TransformError::InvalidParameter(format!(
-                    "bin '{name}' has the same name as an unbinned level"
+                    "several bins are named {}",
+                    render_literal(name),
                 )));
+            }
+            // The level with the bin's name belongs to the bin, too, unless a bin lists it
+            if let Some(index) = fitted_levels.iter().position(|level| level == name) {
+                level_bins[index].get_or_insert(bin);
             }
         }
         // Construct columns for one-hot encoding
@@ -303,7 +318,7 @@ impl CategoricalDefinition {
                 Some(bin) if level_bins[..index].contains(&Some(bin)) => {}
                 // Add a bin's column at the position of its first level
                 Some(bin) => columns.push(EncodedColumn::Bin {
-                    name: bins[bin].0.clone(),
+                    name: names[bin].clone(),
                     levels: (index..levels.len())
                         .filter(|member| level_bins[*member] == Some(bin))
                         .collect(),
@@ -376,19 +391,19 @@ impl Definition<CategoricalState> for CategoricalDefinition {
         let (parameter, selected) = selection.parameter();
         let mut selected_columns = vec![false; columns.len()];
         for value in selected.as_slice() {
-            let named_bin = columns.iter().position(|column| {
-                matches!(column, EncodedColumn::Bin { name, .. }
-                    if value.dtype() == &DataType::String
-                        && value.as_any_value().str_value() == name.as_str())
-            });
+            let named = Self::convert_name(value, levels.dtype());
+            let named_bin = columns.iter().position(
+                |column| matches!(column, EncodedColumn::Bin { name, .. } if *name == named),
+            );
             let column = match named_bin {
                 Some(column) => column,
                 None => {
                     let column = level_columns[Self::level_index(parameter, value, &levels)?];
                     if let EncodedColumn::Bin { name, .. } = &columns[column] {
                         return Err(TransformError::InvalidParameter(format!(
-                            "`{parameter}` value {} is merged into bin '{name}'",
+                            "`{parameter}` value {} is merged into bin {}",
                             render_literal(value),
+                            render_literal(name),
                         )));
                     }
                     column
@@ -502,17 +517,14 @@ fn distinct_strings(
 #[derive(Debug, Serialize, Deserialize)]
 enum EncodedColumn {
     Level(usize),
-    Bin {
-        name: PlSmallStr,
-        levels: Vec<usize>,
-    },
+    Bin { name: Scalar, levels: Vec<usize> },
 }
 
 impl EncodedColumn {
     fn key(&self, fitted_levels: &[Scalar]) -> Scalar {
         match self {
             Self::Level(index) => fitted_levels[*index].clone(),
-            Self::Bin { name, .. } => Scalar::from(name.clone()),
+            Self::Bin { name, .. } => name.clone(),
         }
     }
 
@@ -808,11 +820,23 @@ mod tests {
     #[test]
     fn ambiguous_bins_are_rejected() {
         let data = df!("x" => ["a", "b", "c"]).unwrap();
-        for source in [
-            "C(x, bin={'ab': ['a', 'b'], 'bc': ['b', 'c']})",
-            "C(x, bin={'c': ['a', 'b']})",
-        ] {
-            assert!(fit(source, &data).is_err(), "{source}");
+        assert!(fit("C(x, bin={'ab': ['a', 'b'], 'bc': ['b', 'c']})", &data).is_err());
+    }
+
+    #[test]
+    fn a_bin_holds_the_fitted_level_it_is_named_after() {
+        let x = Column::new("x".into(), ["a", "b", "c"]);
+        let [categorical, enumeration] = native_dtypes(["a", "b", "c"]);
+        for dtype in [DataType::String, categorical, enumeration] {
+            let data = x.cast(&dtype).unwrap().into_frame();
+            // The second fit doesn't observe 'c'
+            for (rows, held) in [(3, Some(true)), (2, None)] {
+                let model = fit("C(x, bin={'c': 'a'})", &data.head(Some(rows))).unwrap();
+                assert_eq!(levels(&model), ["c", "b"]);
+                let frame = model.transform(&data).unwrap().design().unwrap();
+                let expected = Column::new("".into(), [Some(true), Some(false), held]);
+                assert_eq!(frame[0].clone().with_name("".into()), expected, "{dtype}");
+            }
         }
     }
 
@@ -824,12 +848,48 @@ mod tests {
         let [_, enumeration] = native_dtypes(["0", "1", "2"]);
         let numbers = Column::new("x".into(), ["0", "1", "2"]);
         let data = numbers.cast(&enumeration).unwrap().into_frame();
-        // `omit=1` means the level '1', not the bin '1'
-        let error = fit("C(x, bin={'1': [0, 1]}, omit=1)", &data).unwrap_err();
+        // A number stands for its text in categories, so both name the bin
+        for omit in ["1", "'1'"] {
+            let model = fit(&format!("C(x, bin={{'1': [0, 1]}}, omit={omit})"), &data).unwrap();
+            assert_eq!(levels(&model), ["2"]);
+        }
+    }
+
+    #[test]
+    fn bin_names_have_a_type() {
+        let integers = Column::new("x".into(), [1, 2, 3, 4]).into_frame();
+        let floats = Column::new("x".into(), [1.0, 2.0, 3.0, 4.0]).into_frame();
+        let text = Column::new("x".into(), ["a", "b"]).into_frame();
+        for (data, bin, expected) in [
+            // The name takes the type of the column
+            (&integers, "3: [1, 2, 3]", ["3", "4"].as_slice()),
+            (&integers, "3.0: [1, 2]", &["3", "4"]),
+            (&floats, "3: [1, 2]", &["3.0", "4.0"]),
+            (&integers, "1: [2, 3], 2: 4", &["1", "2"]),
+            (&integers, "1: 2, 2: 1", &["2", "1", "3", "4"]),
+            // Other names are new labels
+            (&integers, "'low': [1, 2]", &["low", "3", "4"]),
+            (&text, "3: 'a'", &["3", "b"]),
+            // The bin '3' and the level 3 are different
+            (&integers, "'3': [1, 2]", &["3", "3", "4"]),
+        ] {
+            let model = fit(&format!("C(x, bin={{{bin}}})"), data).unwrap();
+            assert_eq!(levels(&model), expected, "{bin}");
+        }
+        let model = fit("C(x, bin={3: [1, 2, 3]}, omit=3)", &floats).unwrap();
+        assert_eq!(levels(&model), ["4.0"]);
+        // The number 1 doesn't name the bin '1'
+        let error = fit("C(x, bin={'1': [1, 2]}, omit=1)", &integers).unwrap_err();
         assert!(error.to_string().contains("merged into bin '1'"), "{error}");
-        // `omit='1'` names the bin
-        let model = fit("C(x, bin={'1': [0, 1]}, omit='1')", &data).unwrap();
-        assert_eq!(levels(&model), ["2"]);
+
+        // Names that become equal are repeated
+        let [categorical, _] = native_dtypes(["1", "2", "3"]);
+        let categories = Column::new("x".into(), ["1", "2", "3"]);
+        let categories = categories.cast(&categorical).unwrap().into_frame();
+        for (data, bins) in [(&integers, "3: 1, 3.0: 2"), (&categories, "3: 1, '3': 2")] {
+            let error = fit(&format!("C(x, bin={{{bins}}})"), data).unwrap_err();
+            assert!(error.to_string().contains("several bins"), "{error}");
+        }
     }
 
     #[test]

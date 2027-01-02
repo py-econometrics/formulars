@@ -71,7 +71,10 @@ pub(crate) fn render_parameter_value(value: &ParameterValue) -> String {
         ParameterValue::Map(entries) => {
             let entries = entries
                 .iter()
-                .map(|(name, value)| format!("{}: {}", quoted(name), render_parameter_value(value)))
+                .map(|(name, value)| {
+                    let name = render_literal(name);
+                    format!("{name}: {}", render_parameter_value(value))
+                })
                 .collect::<Vec<_>>();
             format!("{{{}}}", entries.join(", "))
         }

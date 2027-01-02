@@ -7,6 +7,7 @@ use crate::formula::{Expression, FactorKind, Term, VariableDefinition, VaryingSl
 use crate::formula::{Factor, Formula, Formulas, push_unique};
 use crate::parse::ast::{Compose, StepwiseOperator};
 use crate::parse::expand::Expand;
+use crate::render::render_literal;
 use crate::transform::user::{UserTransform, UserTransforms};
 use crate::transform::{
     CategoricalDefinition, ExpressionTransform, GroupedTransform, IntegerEncodingDefinition,
@@ -82,7 +83,7 @@ impl std::fmt::Display for TransformCallError {
                 write!(f, "duplicate keyword `{name}`")
             }
             Self::DuplicateName { name } => {
-                write!(f, "duplicate name '{name}'")
+                write!(f, "duplicate name {name}")
             }
             Self::PositionalAfterKeyword { position } => {
                 write!(
@@ -128,7 +129,7 @@ pub(crate) fn is_identifier(name: &str) -> bool {
 }
 
 fn is_argument_boundary(c: char) -> bool {
-    c.is_whitespace() || matches!(c, ',' | ')' | ']' | '}')
+    c.is_whitespace() || matches!(c, ',' | ':' | ')' | ']' | '}')
 }
 
 pub(crate) fn parse_scalar(cursor: &mut Input<'_>) -> ModalResult<Scalar> {
@@ -167,11 +168,9 @@ fn parse_parameter_list(cursor: &mut Input<'_>) -> ModalResult<Vec<Scalar>> {
     .parse_next(cursor)
 }
 
-fn parse_parameter_map(cursor: &mut Input<'_>) -> ModalResult<Vec<(PlSmallStr, ParameterValue)>> {
+fn parse_parameter_map(cursor: &mut Input<'_>) -> ModalResult<Vec<(Scalar, ParameterValue)>> {
     let entry = (
-        parse_string.context(StrContext::Expected(StrContextValue::Description(
-            "a quoted name",
-        ))),
+        parse_scalar,
         cut_err(preceded(
             (
                 multispace0,
@@ -180,8 +179,7 @@ fn parse_parameter_map(cursor: &mut Input<'_>) -> ModalResult<Vec<(PlSmallStr, P
             ),
             parse_parameter_value,
         )),
-    )
-        .map(|(name, value)| (PlSmallStr::from(name), value));
+    );
 
     preceded(
         ('{', multispace0),
@@ -196,14 +194,15 @@ fn parse_parameter_map(cursor: &mut Input<'_>) -> ModalResult<Vec<(PlSmallStr, P
                     ),
                 ),
             ))
-            .try_map(|entries: Vec<(PlSmallStr, ParameterValue)>| {
-                let mut names = BTreeSet::new();
-                match entries.iter().find(|(name, _)| !names.insert(name)) {
-                    Some((name, _)) => Err(TransformCallError::DuplicateName {
-                        name: name.to_string(),
-                    }),
-                    None => Ok(entries),
+            .try_map(|entries: Vec<(Scalar, ParameterValue)>| {
+                let mut seen = BTreeSet::new();
+                for (name, _) in &entries {
+                    let name = render_literal(name);
+                    if !seen.insert(name.clone()) {
+                        return Err(TransformCallError::DuplicateName { name });
+                    }
                 }
+                Ok(entries)
             }),
         ),
     )
@@ -1484,6 +1483,7 @@ mod tests {
             "keep=['a', 'b']",
             "ref='a'",
             "bin={'bc': ['b', 'c'], 'a': 'd'}, omit='bc'",
+            "bin={3: [1, 2], -1.5: 4, '3': 5, True: 6}, ref=3",
         ] {
             let source = format!("y ~ C(x, {parameters})");
             assert_eq!(expand(&source), [source]);
@@ -1520,12 +1520,16 @@ mod tests {
             "ref=['a', 'b']",
             "omit={'a': 'b'}",
             "keep={'a': 'b'}",
+            "omit=1:2",
+            "omit=[1:2]",
             "bin='a'",
             "bin=['a']",
             "bin={'a': []}",
             "bin={'a': {'b': 'c'}}",
             "bin={'a': 'b', 'a': 'c'}",
+            "bin={1: 'b', 1: 'c'}",
             "bin={a: 'b'}",
+            "bin={1a: 'b'}",
             "bin={'a': 'b'",
         ] {
             let source = format!("y ~ C(x, {parameters})");

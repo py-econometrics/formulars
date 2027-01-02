@@ -42,7 +42,7 @@ use rmp_serde::{decode, encode};
 pub enum ParameterValue {
     Scalar(Scalar),
     List(Vec<Scalar>),
-    Map(Vec<(PlSmallStr, ParameterValue)>),
+    Map(Vec<(Scalar, ParameterValue)>),
 }
 
 #[derive(Clone, Debug)]

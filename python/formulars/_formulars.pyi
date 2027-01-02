@@ -14,7 +14,7 @@ ParameterValue: TypeAlias = (
     | float
     | str
     | list[bool | int | float | str]
-    | dict[str, ParameterValue]
+    | dict[bool | int | float | str, ParameterValue]
 )
 ScalarValue: TypeAlias = bool | int | float | str | bytes | polars.Series
 ComponentKey: TypeAlias = ScalarValue | tuple[ComponentKey, ...]
