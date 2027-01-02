@@ -336,8 +336,8 @@ mod tests {
             models.iter().next().unwrap().design().unwrap(),
             df!(
                 "1" => [1.0; 3],
-                "C(x)[`b`]" => [false, true, false],
-                "C(x)[`c`]" => [false, false, true],
+                "C(x)['b']" => [false, true, false],
+                "C(x)['c']" => [false, false, true],
             )
             .unwrap()
         );

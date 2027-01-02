@@ -802,7 +802,7 @@ mod tests {
                 (
                     "C(g, omit='a')",
                     Role::Independent,
-                    &["C(g, omit='a')[`b`]", "C(g, omit='a')[`c`]"],
+                    &["C(g, omit='a')['b']", "C(g, omit='a')['c']"],
                 ),
                 // A term without columns, and no terms at all
                 ("C(k)", Role::Independent, &[]),
@@ -1128,7 +1128,7 @@ mod tests {
             .unwrap();
             // `a` occurs only in the row with a missing `x`, so `C(g)` omits `b` instead
             let model = fit("y ~ C(g) + x", &data);
-            assert_eq!(names(&model), ["y", "1", "C(g)[`c`]", "x"]);
+            assert_eq!(names(&model), ["y", "1", "C(g)['c']", "x"]);
         }
 
         #[test]
@@ -1142,7 +1142,7 @@ mod tests {
             // `c` occurs only in the row with `log(0)`
             for source in ["y ~ C(g) + log(x)", "y ~ C(g) + scale(log(x))"] {
                 let model = fit(source, &data);
-                assert_eq!(names(&model)[..3], ["y", "1", "C(g)[`b`]"], "{source}");
+                assert_eq!(names(&model)[..3], ["y", "1", "C(g)['b']"], "{source}");
                 assert_eq!(names(&model).len(), 4, "{source}");
             }
             let model = fit("y ~ center(x) + log(x)", &data);

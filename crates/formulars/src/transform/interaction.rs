@@ -237,13 +237,13 @@ mod tests {
             (
                 "C(f):C(g)",
                 &[
-                    "C(f)[`a`]:C(g)[`u`]",
-                    "C(f)[`a`]:C(g)[`v`]",
-                    "C(f)[`b`]:C(g)[`u`]",
+                    "C(f)['a']:C(g)['u']",
+                    "C(f)['a']:C(g)['v']",
+                    "C(f)['b']:C(g)['u']",
                 ][..],
             ),
-            ("C(f, omit='a'):C(g)", &["C(f, omit='a')[`b`]:C(g)[`u`]"]),
-            ("C(f):C(g, omit='u')", &["C(f)[`a`]:C(g, omit='u')[`v`]"]),
+            ("C(f, omit='a'):C(g)", &["C(f, omit='a')['b']:C(g)['u']"]),
+            ("C(f):C(g, omit='u')", &["C(f)['a']:C(g, omit='u')['v']"]),
         ] {
             let columns = columns(source, &data, &data);
             assert_eq!(columns.get_column_names(), expected, "{source}");
@@ -257,8 +257,8 @@ mod tests {
         assert_eq!(
             columns("C(f):C(g, omit='u')", &training, &input),
             df!(
-                "C(f)[`a`]:C(g, omit='u')[`v`]" => [Some(false), Some(true), Some(false), None],
-                "C(f)[`b`]:C(g, omit='u')[`v`]" => [Some(false), Some(false), Some(true), None],
+                "C(f)['a']:C(g, omit='u')['v']" => [Some(false), Some(true), Some(false), None],
+                "C(f)['b']:C(g, omit='u')['v']" => [Some(false), Some(false), Some(true), None],
             )
             .unwrap()
         );
@@ -273,7 +273,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             columns("C(f):C(g)", &data, &data),
-            df!("C(f)[`b`]:C(g)[`v`]" => [Some(true), None, None]).unwrap()
+            df!("C(f)['b']:C(g)['v']" => [Some(true), None, None]).unwrap()
         );
     }
 
@@ -321,8 +321,8 @@ mod tests {
         assert_eq!(
             columns("C(f):x", &data, &data),
             df!(
-                "C(f)[`a`]:x" => [Some(2.0), Some(0.0), None, None],
-                "C(f)[`b`]:x" => [Some(0.0), Some(-3.0), None, None],
+                "C(f)['a']:x" => [Some(2.0), Some(0.0), None, None],
+                "C(f)['b']:x" => [Some(0.0), Some(-3.0), None, None],
             )
             .unwrap()
         );

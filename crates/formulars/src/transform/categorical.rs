@@ -2,7 +2,7 @@ use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey, Components};
-use crate::render::{render_label, render_literal, render_scalar};
+use crate::render::{render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
@@ -341,10 +341,6 @@ impl TransformDefinition for CategoricalDefinition {
             }))
             .collect()
     }
-
-    fn render_label(&self, label: &Scalar) -> String {
-        render_label(label)
-    }
 }
 
 impl Definition<CategoricalState> for CategoricalDefinition {
@@ -607,8 +603,8 @@ mod tests {
         let frame = model.design().unwrap();
         let names = frame.columns().iter().map(|column| column.name());
         names
-            .filter_map(|name| name.split('`').nth(1))
-            .map(String::from)
+            .filter_map(|name| name.split_once(")[")?.1.strip_suffix(']'))
+            .map(|label| label.trim_matches('\'').to_owned())
             .collect()
     }
 
@@ -712,7 +708,7 @@ mod tests {
             let x = Column::new("x".into(), ["b", "a"]).cast(&dtype).unwrap();
             let model = fit("C(x)", &x.head(Some(1)).into_frame()).unwrap();
             let prediction = model.transform(&x.into_frame()).unwrap();
-            let expected = df!("C(x)[`b`]" => [Some(true), None]).unwrap();
+            let expected = df!("C(x)['b']" => [Some(true), None]).unwrap();
             assert_eq!(prediction.design().unwrap(), expected, "{dtype}");
         }
     }

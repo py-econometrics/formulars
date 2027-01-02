@@ -169,7 +169,7 @@ def test_is_valid_of_no_formulas_raises_value_error(data):
 
 def test_fit_drops_dependent_columns_unless_disabled(data):
     formulas = formulars.parse("y ~ C(firm)")
-    assert formulas.fit(data)[0].design().columns == ["y", "1", "C(firm)[`b`]"]
+    assert formulas.fit(data)[0].design().columns == ["y", "1", "C(firm)['b']"]
     assert formulas.fit(data, full_rank=False)[0].design().width == 4
 
 

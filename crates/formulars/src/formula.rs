@@ -2014,8 +2014,10 @@ mod tests {
             "log(x)" => [4.0, 5.0],
             "x:z" => [7.0, 8.0],
             "1" => [10.0, 11.0],
-            "g" => ["a", "a`]:C(h)[`b"],
+            "g" => ["a", "a']:C(h)['b"],
             "h" => ["b", "c"],
+            "p" => ["'a", "'a\"]:C(q)[\"b'"],
+            "q" => ["b'\"]:C(q)[\"'c", "'c"],
             "b" => [true, false],
         )
         .unwrap();
@@ -2030,22 +2032,30 @@ mod tests {
             (
                 "C(g) + C(g):C(h) - 1",
                 &[
-                    "C(g)[`a`]",
-                    "C(g)[`a``]:C(h)[``b`]",
-                    "C(g)[`a`]:C(h)[`b`]",
-                    "C(g)[`a``]:C(h)[``b`]:C(h)[`c`]",
+                    "C(g)['a']",
+                    "C(g)[\"a']:C(h)['b\"]",
+                    "C(g)['a']:C(h)['b']",
+                    "C(g)[\"a']:C(h)['b\"]:C(h)['c']",
+                ],
+            ),
+            // Text with both kinds of quotes
+            (
+                "C(p):C(q) - 1",
+                &[
+                    r#"C(p)["'a"]:C(q)["b'""]:C(q)[""'c"]"#,
+                    r#"C(p)["'a""]:C(q)[""b'"]:C(q)["'c"]"#,
                 ],
             ),
             (
                 "C(h, omit='b') + C(h, keep=['c']) + C(h, bin={'c': ['b', 'c']}) - 1",
                 &[
-                    "C(h, omit='b')[`c`]",
-                    "C(h, keep=['c'])[`c`]",
-                    "C(h, bin={'c': ['b', 'c']})[`c`]",
+                    "C(h, omit='b')['c']",
+                    "C(h, keep=['c'])['c']",
+                    "C(h, bin={'c': ['b', 'c']})['c']",
                 ],
             ),
-            ("C(b) - 1", &["C(b)[`False`]", "C(b)[`True`]"]),
-            ("C(x) - 1", &["C(x)[`1.0`]", "C(x)[`2.0`]"]),
+            ("C(b) - 1", &["C(b)[False]", "C(b)[True]"]),
+            ("C(x) - 1", &["C(x)[1.0]", "C(x)[2.0]"]),
         ] {
             assert_eq!(names(&fit(&format!("0 ~ {source}"), &data)), expected);
         }
@@ -2204,7 +2214,7 @@ mod tests {
             ("0 ~ b", "b", [1.0, 0.0]),
             ("0 ~ b + C(b) | b", "b", [1.0, 0.0]),
             ("0 ~ b:x", "b:x", [2.0, 0.0]),
-            ("0 ~ i(g, b)", "C(g)[`a`]:b", [1.0, 0.0]),
+            ("0 ~ i(g, b)", "C(g)['a']:b", [1.0, 0.0]),
         ] {
             let model = fit(source, &data);
             let new = model.transform(&data).unwrap();
@@ -2222,7 +2232,7 @@ mod tests {
         let models = crate::parse("0 ~ sw(x, g) - 1").unwrap();
         let models = models.fit(&data, ColumnSelection::All).unwrap();
         let second = models.iter().nth(1).unwrap();
-        assert_eq!(names(second), ["C(g)[`a`]", "C(g)[`b`]"]);
+        assert_eq!(names(second), ["C(g)['a']", "C(g)['b']"]);
     }
 
     #[test]
@@ -2297,7 +2307,7 @@ mod tests {
     fn interactions_multiply_all_their_factors() {
         let data = polars::df!("x" => [2.0, 3.0], "z" => [5.0, 7.0], "g" => ["a", "b"]).unwrap();
         let model = fit("0 ~ C(g):x:z - 1", &data);
-        assert_eq!(values(&model, "C(g)[`b`]:x:z"), [Some(0.0), Some(21.0)]);
+        assert_eq!(values(&model, "C(g)['b']:x:z"), [Some(0.0), Some(21.0)]);
     }
 
     #[test]
@@ -2315,16 +2325,16 @@ mod tests {
         .unwrap();
         let [one, zero, missing] = [Some(1.0), Some(0.0), None];
         for (source, name, last) in [
-            ("C(f):C(g)", "C(f)[`b`]:C(g)[`u`]", zero),
+            ("C(f):C(g)", "C(f)['b']:C(g)['u']", zero),
             // (c, u) isn't mistaken for (a, u) although both levels are omitted
             (
                 "C(f, omit=['a', 'c']):C(g)",
-                "C(f, omit=['a', 'c'])[`b`]:C(g)[`u`]",
+                "C(f, omit=['a', 'c'])['b']:C(g)['u']",
                 zero,
             ),
             (
                 "C(f, omit=['a', 'c']):C(g):C(h)",
-                "C(f, omit=['a', 'c'])[`b`]:C(g)[`u`]:C(h)[`s`]",
+                "C(f, omit=['a', 'c'])['b']:C(g)['u']:C(h)['s']",
                 missing,
             ),
         ] {
@@ -2438,7 +2448,7 @@ mod tests {
             let [first, second] = [0, 1].map(|index| {
                 let model = models.iter().nth(index).unwrap();
                 let frame = design(model);
-                let column = frame.column("C(g)[`a`]:x").unwrap();
+                let column = frame.column("C(g)['a']:x").unwrap();
                 column.as_materialized_series().clone()
             });
             assert!(Arc::ptr_eq(&first.0, &second.0));

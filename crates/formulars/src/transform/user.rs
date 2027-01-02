@@ -3,7 +3,6 @@ use super::state::{ExportState, TransformState};
 use super::{ArgumentCount, ParameterValue, Transform, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::parse::{is_built_in, is_identifier};
-use crate::render::render_label;
 use crate::{Components, Formula, Term};
 use polars::prelude::{Column, DataFrame, PlSmallStr, Scalar};
 use serde::{Deserialize, Serialize};
@@ -166,10 +165,6 @@ impl UserDefinition {
 impl TransformDefinition for UserDefinition {
     fn name(&self) -> &str {
         &self.name
-    }
-
-    fn render_label(&self, label: &Scalar) -> String {
-        render_label(label)
     }
 
     fn argument_count(&self) -> ArgumentCount {
@@ -340,7 +335,7 @@ pub(crate) mod tests {
     fn output_columns_keep_their_names() {
         let data = df!("x" => [1.0, 2.0]).unwrap();
         let columns = columns("f(x)", with_double, &data, &data).unwrap();
-        let expected = df!("f(x)[`x`]" => [1.0, 2.0], "f(x)[```x`` doubled`]" => [2.0, 4.0]);
+        let expected = df!("f(x)['x']" => [1.0, 2.0], "f(x)['`x` doubled']" => [2.0, 4.0]);
         assert_same(&columns, expected);
     }
 
@@ -398,7 +393,7 @@ pub(crate) mod tests {
             ("f(x):x", df!("f(x):x" => [0.0, 2.0])),
             (
                 "C(f(x))",
-                df!("C(f(x))[`False`]" => [true, false], "C(f(x))[`True`]" => [false, true]),
+                df!("C(f(x))[False]" => [true, false], "C(f(x))[True]" => [false, true]),
             ),
         ] {
             let columns = columns(source, above_one, &data, &data).unwrap();
