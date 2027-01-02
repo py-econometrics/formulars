@@ -966,6 +966,7 @@ impl FittedTerm {
 #[pyclass(frozen, module = "formulars")]
 struct FormulaColumn {
     name: String,
+    short_name: String,
     contributions: Vec<FactorContribution>,
 }
 
@@ -973,6 +974,7 @@ impl From<formulars::FormulaColumn<'_>> for FormulaColumn {
     fn from(column: formulars::FormulaColumn<'_>) -> Self {
         Self {
             name: column.name().to_owned(),
+            short_name: column.short_name(),
             contributions: column
                 .contributions()
                 .map(|contribution| FactorContribution {
@@ -1060,6 +1062,12 @@ impl FormulaColumn {
     #[getter]
     fn name(&self) -> &str {
         &self.name
+    }
+
+    /// A name for display, such as `g::a:x`. Different columns can share it.
+    #[getter]
+    fn short_name(&self) -> &str {
+        &self.short_name
     }
 
     #[getter]

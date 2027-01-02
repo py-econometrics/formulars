@@ -26,7 +26,7 @@ pub(crate) fn render_label(label: &Scalar) -> String {
     in_backticks(&render_scalar(label))
 }
 
-fn in_backticks(name: &str) -> String {
+pub(crate) fn in_backticks(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
 

@@ -90,6 +90,7 @@ def test_columns_expose_their_name_and_contributions(data):
         assert len(columns) == 3
         column = columns[0]
         assert column.name == "C(g)[`a`]:x"
+        assert column.short_name == "g::a:x"
         assert model.design()[column.name].to_list() == [2.0, 0.0, 0.0]
         contributions = column.contributions
         assert [entry.factor.column for entry in contributions] == [None, "x"]
