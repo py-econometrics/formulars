@@ -645,7 +645,7 @@ impl Term {
             return None;
         };
 
-        let (encoder, loadings) = arguments.as_slice().split_first()?;
+        let (encoder, loadings) = arguments.split_first()?;
 
         let FactorKind::Call {
             transform: Transform::F(_),

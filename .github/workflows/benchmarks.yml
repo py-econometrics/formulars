@@ -55,7 +55,7 @@ jobs:
           ref: ${{ steps.baseline.outputs.ref }}
           path: base
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.101.0
       - name: Keep only the benchmark toolchain
         shell: bash
         run: |
