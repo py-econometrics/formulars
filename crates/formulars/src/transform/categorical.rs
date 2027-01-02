@@ -2,8 +2,10 @@ use super::input::PreparedInput;
 use super::{ArgumentCount, ParameterValue, TransformDefinition, TransformError};
 use crate::fit::Definition;
 use crate::formula::{Component, ComponentKey, Components};
+use crate::parse::{Input, parse_scalar};
 use crate::render::{render_label, render_literal, render_scalar};
 use crate::transform::codes::{CODE_COLUMN, Codes, fitted_levels, level_columns};
+use crate::transform::user::UserTransforms;
 use polars::chunked_array::cast::CastOptions;
 use polars::error::PolarsResult;
 use polars::prelude::{
@@ -14,6 +16,7 @@ use polars_arrow::array::{Array, PrimitiveArray, View};
 use polars_arrow::datatypes::ArrowDataType;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use winnow::Parser;
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Levels {
@@ -286,11 +289,20 @@ impl CategoricalDefinition {
         }
         // A bin can't be named like an unbinned level
         for (name, _) in bins {
-            if (0..levels.len()).any(|index| {
+            if let Some(index) = (0..levels.len()).find(|&index| {
                 level_bins[index].is_none() && render_scalar(&fitted_levels[index]) == name.as_str()
             }) {
+                let level = render_literal(&fitted_levels[index]);
+                // Infinite floats and integers outside i64 don't parse
+                let hint = match parse_scalar.parse(Input {
+                    input: &level,
+                    state: UserTransforms::default(),
+                }) {
+                    Ok(_) => format!("; add {level} to the bin"),
+                    Err(_) => String::new(),
+                };
                 return Err(TransformError::InvalidParameter(format!(
-                    "bin '{name}' has the same name as an unbinned level"
+                    "bin '{name}' has the same name as an unbinned level{hint}"
                 )));
             }
         }
@@ -817,6 +829,36 @@ mod tests {
             "C(x, bin={'c': ['a', 'b']})",
         ] {
             assert!(fit(source, &data).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn a_bin_named_like_a_level_can_take_the_level_in() {
+        let labels = Column::new("x".into(), ["a", "b", "c"]);
+        let [categorical, enumeration] = native_dtypes(["a", "b", "c"]);
+        for (x, bin, members, level) in [
+            (labels.clone(), "c", "'a', 'b'", "'c'"),
+            (labels.cast(&categorical).unwrap(), "c", "'a', 'b'", "'c'"),
+            (labels.cast(&enumeration).unwrap(), "c", "'a', 'b'", "'c'"),
+            (Column::new("x".into(), [1, 2, 3]), "3", "1, 2", "3"),
+        ] {
+            let data = x.into_frame();
+            let error = fit(&format!("C(x, bin={{'{bin}': [{members}]}})"), &data).unwrap_err();
+            let suggestion = format!("unbinned level; add {level} to the bin");
+            assert!(error.to_string().ends_with(&suggestion), "{error}");
+            let source = format!("C(x, bin={{'{bin}': [{members}, {level}]}})");
+            assert_eq!(levels(&fit(&source, &data).unwrap()), [bin]);
+        }
+        // No literal stands for these levels, so the error doesn't suggest adding them
+        for (x, bin) in [
+            (Column::new("x".into(), [1.0, f64::INFINITY]), "inf"),
+            (
+                Column::new("x".into(), [1, u64::MAX]),
+                "18446744073709551615",
+            ),
+        ] {
+            let error = fit(&format!("C(x, bin={{'{bin}': 1}})"), &x.into_frame()).unwrap_err();
+            assert!(error.to_string().ends_with("an unbinned level"), "{error}");
         }
     }
 
