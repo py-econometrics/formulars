@@ -3,7 +3,7 @@ use polars::prelude::{Column, DataFrame, IntoColumn, IntoSeries, PlSmallStr, Sca
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyIndexError, PyKeyError, PySyntaxError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyIterator, PyList, PyString, PyTuple};
+use pyo3::types::{IntoPyDict, PyBytes, PyDict, PyIterator, PyString, PyTuple};
 use pyo3_polars::{PyDataFrame, PySeries};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1169,17 +1169,17 @@ fn factors_to_python<'py>(
 fn parameter_to_python(py: Python<'_>, value: &formulars::ParameterValue) -> PyResult<Py<PyAny>> {
     match value {
         formulars::ParameterValue::Scalar(value) => scalar_to_python(py, value),
-        formulars::ParameterValue::List(values) => {
-            let values = values
-                .iter()
-                .map(|value| scalar_to_python(py, value))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(PyList::new(py, values)?.into_any().unbind())
-        }
-        formulars::ParameterValue::Map(entries) => {
-            let entries = entries.iter().map(|(name, value)| (name, value));
-            Ok(parameters_to_python(py, entries)?.into_any().unbind())
-        }
+        formulars::ParameterValue::List(values) => values
+            .iter()
+            .map(|value| scalar_to_python(py, value))
+            .collect::<PyResult<Vec<_>>>()?
+            .into_py_any(py),
+        formulars::ParameterValue::Map(entries) => entries
+            .iter()
+            .map(|(name, value)| Ok((scalar_to_python(py, name)?, parameter_to_python(py, value)?)))
+            .collect::<PyResult<Vec<_>>>()?
+            .into_py_dict(py)?
+            .into_py_any(py),
     }
 }
 
