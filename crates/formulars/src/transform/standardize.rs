@@ -1,4 +1,4 @@
-//! `center(x)` and `scale(x)`, which learn the mean (and standard deviation)
+//! `center(x)`, `scale(x)` and `standardize(x)`, which learn the mean (and standard deviation)
 //! of `x` when fitting and reuse them when transforming new data.
 
 use super::input::{PreparedInput, output_column_name};
@@ -9,15 +9,19 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct StandardizeDefinition {
-    scale: bool,
+    // The degrees of freedom that the standard deviation loses, `None` for `center(x)`
+    ddof: Option<u8>,
 }
 
 impl StandardizeDefinition {
     /// `center(x)`: subtract the fitted mean.
-    pub(crate) const CENTER: Self = Self { scale: false };
+    pub(crate) const CENTER: Self = Self { ddof: None };
     /// `scale(x)`: subtract the fitted mean and divide by the fitted sample
     /// standard deviation, as R's `scale()`.
-    pub(crate) const SCALE: Self = Self { scale: true };
+    pub(crate) const SCALE: Self = Self { ddof: Some(1) };
+    /// `standardize(x)`: subtract the fitted mean and divide by the fitted
+    /// population standard deviation, as Patsy's `standardize()`.
+    pub(crate) const STANDARDIZE: Self = Self { ddof: Some(0) };
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,7 +33,11 @@ pub(crate) struct StandardizeState {
 
 impl TransformDefinition for StandardizeDefinition {
     fn name(&self) -> &str {
-        if self.scale { "scale" } else { "center" }
+        match self.ddof {
+            None => "center",
+            Some(0) => "standardize",
+            Some(_) => "scale",
+        }
     }
 
     fn argument_count(&self) -> ArgumentCount {
@@ -55,7 +63,7 @@ impl Definition<StandardizeState> for StandardizeDefinition {
                 "the mean must be finite".into(),
             ));
         }
-        let deviation = if self.scale {
+        let deviation = if let Some(ddof) = self.ddof {
             // Constant columns may end up with non-zero deviation due to rounding
             if values.min_reduce()? == values.max_reduce()? {
                 return Err(TransformError::NumericalError(
@@ -63,7 +71,7 @@ impl Definition<StandardizeState> for StandardizeDefinition {
                 ));
             }
             let deviation = values
-                .std(1)
+                .std(ddof)
                 .filter(|deviation| deviation.is_finite() && *deviation > 0.0)
                 .ok_or_else(|| {
                     TransformError::NumericalError(
@@ -126,7 +134,12 @@ mod tests {
     fn statistics_are_learned_once_and_reused() {
         let training = df!("x" => [1.0, 3.0, 5.0]).unwrap();
         let input = df!("x" => [1.0, 7.0]).unwrap();
-        for (source, expected) in [("center(x)", [-2.0, 4.0]), ("scale(x)", [-1.0, 2.0])] {
+        let population = (8.0_f64 / 3.0).sqrt();
+        for (source, expected) in [
+            ("center(x)", [-2.0, 4.0]),
+            ("scale(x)", [-1.0, 2.0]),
+            ("standardize(x)", [-2.0 / population, 4.0 / population]),
+        ] {
             let columns = columns(source, &training, &input).unwrap();
             assert_eq!(columns, [expected.map(Some)], "{source}");
         }
